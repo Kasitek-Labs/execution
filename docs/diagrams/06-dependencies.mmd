@@ -1,0 +1,6 @@
+flowchart TD
+ Server[Server / transport adapter] --> Core[Engine core]
+ Embedded[Embedded host optional] --> Core
+ Core --> Ports[Core contracts / domain types]
+ Storage[Storage adapter] --> Ports
+ App[Application / agent runtime] --> SDK[Language-specific client SDK]

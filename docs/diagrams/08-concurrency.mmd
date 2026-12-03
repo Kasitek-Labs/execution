@@ -1,0 +1,8 @@
+flowchart LR
+ Q[Ready work A–E] --> F[Admission and fairness]
+ F --> A[Attempt assignment]
+ A --> W1[Worker 1 slot 1: A]
+ A --> W2[Worker 1 slot 2: B]
+ A --> W3[Worker 2 slot 1: C]
+ S[Waiting index: F] -->|wake| A
+ Q -.-> B[D and E queued]

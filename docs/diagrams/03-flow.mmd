@@ -1,0 +1,9 @@
+flowchart TD
+ A[Submit] --> B[Validate and persist] --> C[Schedule ready work] --> D[Dispatch attempt] --> E[Execute operation] --> F{Outcome?}
+ F -->|waiting| G[Persist wake condition] -->|signal or timer| C
+ F -->|success| H[Commit progress]
+ H -->|next step| C
+ H -->|finished| I[Complete]
+ F -->|error| J[Retry or fail]
+ J -->|eligible| C
+ J -->|exhausted| K[Terminal failure]

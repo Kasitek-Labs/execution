@@ -1,0 +1,9 @@
+flowchart LR
+ S0[Agent Server] --> C[Client SDK]
+ P[KasiTek & other apps: non-AI jobs] --> C
+ C --> E[Execution engine]
+ E --> W[Worker SDK / process]
+ W --> E
+ W --> R[Optional agent runtime]
+ W --> H[Other handlers]
+ E --> S[(Durable storage)]

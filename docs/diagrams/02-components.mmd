@@ -1,0 +1,7 @@
+flowchart TB
+ API[Protocol] --> G[Command gateway] --> C[Execution coordinator]
+ C --> Q[Scheduler] --> B[Capacity controls]
+ C --> W[Worker coordination] --> R[Recovery / reconciliation]
+ C --> D[Durable state interface]
+ R --> D
+ D --> S[(Storage implementation)]

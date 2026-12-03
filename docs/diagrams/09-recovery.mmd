@@ -1,0 +1,19 @@
+sequenceDiagram
+ participant E as Engine
+ participant S as Durable store
+ participant A as Worker A
+ participant X as External service
+ participant B as Worker B
+ E->>S: Persist attempt 1
+ E->>A: Assign step / attempt 1
+ A->>X: Perform effect (idempotency key)
+ X-->>A: Effect accepted
+ Note over A: Worker crashes before reporting
+ E->>S: Detect expired attempt
+ E->>S: Fence attempt 1; persist attempt 2
+ E->>B: Reassign same logical operation
+ B->>X: Retry with same idempotency key
+ X-->>B: Return prior outcome if supported
+ B->>E: Report result / attempt 2
+ E->>S: Commit if attempt still current
+ S-->>E: Committed

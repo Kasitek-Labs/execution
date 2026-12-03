@@ -1,0 +1,18 @@
+stateDiagram-v2
+ [*] --> Accepted
+ Accepted --> Ready
+ Ready --> Running: assign attempt
+ Running --> Waiting: suspend
+ Waiting --> Ready: wake
+ Running --> RetryWaiting: retryable error
+ RetryWaiting --> Ready: backoff elapsed
+ Running --> Completed: finish
+ Running --> Failed: non-retryable
+ RetryWaiting --> Failed: exhausted
+ Running --> Cancelled: cancel settled
+ Ready --> Cancelled
+ Waiting --> Cancelled
+ RetryWaiting --> Cancelled
+ Completed --> [*]
+ Failed --> [*]
+ Cancelled --> [*]

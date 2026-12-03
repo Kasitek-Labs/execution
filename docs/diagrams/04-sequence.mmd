@@ -1,0 +1,20 @@
+sequenceDiagram
+ participant C as Client SDK
+ participant E as Engine API
+ participant S as Durable store
+ participant Q as Scheduler
+ participant W as Worker SDK
+ C->>E: Submit(request key)
+ E->>S: Atomically accept / deduplicate
+ S-->>E: Committed execution ID
+ E-->>C: Accepted + run ID
+ Q->>S: Find eligible ready work
+ S-->>Q: Ready execution / attempt
+ Q->>W: Assign attempt (logical)
+ W->>W: Run handler
+ W->>E: Report result + attempt identity
+ E->>S: Commit transition / result
+ S-->>E: Commit acknowledged
+ E-->>W: Result accepted
+ C->>E: Query status / subscribe
+ E-->>C: Progress or final result

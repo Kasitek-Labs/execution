@@ -1,0 +1,10 @@
+flowchart LR
+ C[Client commands] --> I[Command / result ingestion]
+ W[Worker reports] --> I
+ I --> D[(Engine-owned durable state)]
+ D --- M[Execution metadata]
+ D --- P[Journal or checkpoints]
+ D --- Q[Ready work / timers]
+ D --> R[Read model / events]
+ W --> A[(Application-owned data)]
+ D --> S[Storage adapter]
