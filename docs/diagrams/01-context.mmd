@@ -1,6 +1,6 @@
 flowchart LR
- S0[Agent Server] --> C[Client SDK]
- P[KasiTek & other apps: non-AI jobs] --> C
+ S0[Agent Server (optional consumer)] --> C[Client SDK]
+ P[Any host app: payments, pipelines, jobs] --> C
  C --> E[Execution engine]
  E --> W[Worker SDK / process]
  W --> E
