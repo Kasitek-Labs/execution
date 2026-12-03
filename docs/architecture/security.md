@@ -6,6 +6,6 @@ Authenticate clients and workers, scope identities to allowed workloads and auth
 
 The engine coordinates arbitrary workloads but does not sandbox their application code automatically. Worker isolation is a deployment responsibility unless an explicit sandbox is implemented. Test forged attempt tokens, cross-tenant queries, replayed commands, malicious payloads, overload and stale-worker results.
 
-Research secrets handling, audit trails and workload fairness. Publish the threat model and documented limits instead of claiming absolute isolation.
+Publish the threat model and documented limits instead of claiming absolute isolation.
 
 [Documentation index](../README.md)

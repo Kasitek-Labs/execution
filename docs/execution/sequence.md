@@ -4,7 +4,7 @@
 
 The client receives an execution ID after durable acceptance. A worker obtains an assignment through the candidate dispatch protocol and reports an outcome with its attempt identity. The engine records progress and advances the execution. Clients observe committed status through query or events.
 
-Push, pull and hybrid dispatch should share a common workload and semantics in experiments. Define what acknowledgement means at each hop; test duplicate submit, duplicate result, out-of-order result, disconnect after commit and reconnect after timeout. A transport timeout does not prove the operation failed.
+Define what acknowledgement means at each hop; test duplicate submit, duplicate result, out-of-order result, disconnect after commit and reconnect after timeout. A transport timeout does not prove the operation failed.
 
 ## Diagram
 

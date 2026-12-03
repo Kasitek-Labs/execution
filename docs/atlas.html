@@ -95,7 +95,7 @@
  X--&gt;&gt;B: Return prior outcome if supported
  B-&gt;&gt;E: Report result / attempt 2
  E-&gt;&gt;S: Commit if attempt still current
- S--&gt;&gt;E: Committed</pre></details></section></main></div></div><div id="documentation-view" role="tabpanel" aria-labelledby="tab-docs" hidden><div class="doc-layout"><nav class="doc-nav" aria-label="Documentation"><b>Architecture</b><a href="#doc-architecture-context">System context</a><a href="#doc-architecture-components">Component architecture</a><a href="#doc-architecture-dependencies">Dependency architecture</a><a href="#doc-architecture-concepts">Concepts and guarantees</a><a href="#doc-architecture-data-ownership">Durable data and ownership</a><a href="#doc-architecture-security">Security and resource isolation</a><b>Execution</b><a href="#doc-execution-execution-flow">Execution flow</a><a href="#doc-execution-sequence">Execution protocol journey</a><a href="#doc-execution-lifecycle">Execution lifecycle</a><a href="#doc-execution-concurrency">Scheduling and concurrency</a><a href="#doc-execution-recovery">Crash recovery</a><b>Research</b><a href="#doc-research-plan">Research plan</a><b>Benchmarks</b><a href="#doc-benchmarks-methodology">Benchmark methodology</a><b>Verification</b><a href="#doc-verification-test-strategy">Verification and roadmap</a><b>Decisions</b><a href="#doc-decisions-README">Architecture decisions</a><b>Contributing</b><a href="#doc-contributing-documentation">Contributor guide to the architecture</a></nav><main class="doc-content"><article class="doc-page" id="doc-architecture-context"><div class="path">docs/architecture/context.md · Proposed v0.1</div><h1>System context</h1>
+ S--&gt;&gt;E: Committed</pre></details></section></main></div></div><div id="documentation-view" role="tabpanel" aria-labelledby="tab-docs" hidden><div class="doc-layout"><nav class="doc-nav" aria-label="Documentation"><b>Architecture</b><a href="#doc-architecture-context">System context</a><a href="#doc-architecture-components">Component architecture</a><a href="#doc-architecture-dependencies">Dependency architecture</a><a href="#doc-architecture-concepts">Concepts and guarantees</a><a href="#doc-architecture-data-ownership">Durable data and ownership</a><a href="#doc-architecture-security">Security and resource isolation</a><b>Execution</b><a href="#doc-execution-execution-flow">Execution flow</a><a href="#doc-execution-sequence">Execution protocol journey</a><a href="#doc-execution-lifecycle">Execution lifecycle</a><a href="#doc-execution-concurrency">Scheduling and concurrency</a><a href="#doc-execution-recovery">Crash recovery</a><b>Verification</b><a href="#doc-verification-test-strategy">Verification</a><b>Decisions</b><a href="#doc-decisions-README">Architecture decisions</a><b>Contributing</b><a href="#doc-contributing-documentation">Contributor guide to the architecture</a></nav><main class="doc-content"><article class="doc-page" id="doc-architecture-context"><div class="path">docs/architecture/context.md · Proposed v0.1</div><h1>System context</h1>
 <p>The engine is a general-purpose Rust execution service. Clients submit opaque workload definitions or references, query state, signal or cancel executions. Workers execute application handlers through a worker protocol. The engine owns durable execution coordination, not application logic.</p>
 <p>Agent Server and the agent runtime are only one possible consumer of the engine. Any application can submit non-AI workloads—such as payments, billing, data pipelines and scheduled jobs—directly through the client SDK using the same generic execution abstractions. The engine never needs model, conversation, agent or application-specific concepts.</p>
 <p>A core library is a candidate internal boundary; a standalone service is the primary integration target. Public embedded mode remains an experiment, not a promised feature.</p>
@@ -189,19 +189,19 @@
 <p>Specify acceptance durability, ordering, cancellation, retry and delivery semantics before making performance claims. Engine-internal deduplication does not imply exactly-once external effects. The consistency and replication model must be explicitly documented.</p>
 </article><article class="doc-page" id="doc-architecture-data-ownership"><div class="path">docs/architecture/data-ownership.md · Proposed v0.1</div><h1>Durable data and ownership</h1>
 <p>The engine is authoritative for execution IDs, state transitions, progress, ready work, timers, retries and attempt ownership. Application domain records and external effects remain outside its storage. A projection of status or events is derived from committed state and may lag.</p>
-<p>Explore journal replay versus checkpoints and embedded versus external storage. An atomic transition must not lose ready work when state advances; if separate persistence systems are used, define reconciliation or transactional publication. Establish retention, compaction, backup and restore policies that preserve required recovery history.</p>
+<p>An atomic transition must not lose ready work when state advances; if separate persistence systems are used, define reconciliation or transactional publication. Establish retention, compaction, backup and restore policies that preserve required recovery history.</p>
 <p>Do not put credentials or unnecessary business payloads into execution records. Define payload size limits and opaque references where appropriate.</p>
 <a class="diagram-link" href="#05-data-flow">View corresponding diagram →</a></article><article class="doc-page" id="doc-architecture-security"><div class="path">docs/architecture/security.md · Proposed v0.1</div><h1>Security and resource isolation</h1>
 <p>Authenticate clients and workers, scope identities to allowed workloads and authorize status, signals and cancellation. Use authenticated transport across trust boundaries and avoid recording unnecessary secrets. Limit payload sizes, queue growth, active attempts and retry rates.</p>
 <p>The engine coordinates arbitrary workloads but does not sandbox their application code automatically. Worker isolation is a deployment responsibility unless an explicit sandbox is implemented. Test forged attempt tokens, cross-tenant queries, replayed commands, malicious payloads, overload and stale-worker results.</p>
-<p>Research secrets handling, audit trails and workload fairness. Publish the threat model and documented limits instead of claiming absolute isolation.</p>
+<p>Publish the threat model and documented limits instead of claiming absolute isolation.</p>
 </article><article class="doc-page" id="doc-execution-execution-flow"><div class="path">docs/execution/execution-flow.md · Proposed v0.1</div><h1>Execution flow</h1>
 <p>A client submits a workload with a request identity. The engine validates and commits acceptance before acknowledging durable acceptance. Ready work becomes eligible, subject to limits. The scheduler assigns an attempt to a worker; the worker performs the operation and reports its outcome. The engine validates ownership and commits progress before exposing completion or advancing to the next operation.</p>
 <p>Waiting operations become eligible on a timer, signal or dependency resolution. Retryable failures follow a bounded backoff policy; terminal failures settle the execution. Cancellation is a request until its transition is committed.</p>
 <p>The exact dispatch and storage algorithms are open. Verify the full journey with a deterministic handler before implementing distributed scheduling.</p>
 <a class="diagram-link" href="#03-flow">View corresponding diagram →</a></article><article class="doc-page" id="doc-execution-sequence"><div class="path">docs/execution/sequence.md · Proposed v0.1</div><h1>Execution protocol journey</h1>
 <p>The client receives an execution ID after durable acceptance. A worker obtains an assignment through the candidate dispatch protocol and reports an outcome with its attempt identity. The engine records progress and advances the execution. Clients observe committed status through query or events.</p>
-<p>Push, pull and hybrid dispatch should share a common workload and semantics in experiments. Define what acknowledgement means at each hop; test duplicate submit, duplicate result, out-of-order result, disconnect after commit and reconnect after timeout. A transport timeout does not prove the operation failed.</p>
+<p>Define what acknowledgement means at each hop; test duplicate submit, duplicate result, out-of-order result, disconnect after commit and reconnect after timeout. A transport timeout does not prove the operation failed.</p>
 <a class="diagram-link" href="#04-sequence">View corresponding diagram →</a></article><article class="doc-page" id="doc-execution-lifecycle"><div class="path">docs/execution/lifecycle.md · Proposed v0.1</div><h1>Execution lifecycle</h1>
 <p>Candidate logical states: accepted, ready, running, waiting, retry waiting, completed, failed and cancelled. Attempts have a separate lifecycle; a failed worker attempt need not fail the logical execution.</p>
 <h2>Invariants</h2>
@@ -215,49 +215,13 @@
 <p>Model transitions as a pure state machine where feasible; use property and concurrency tests to explore invalid transitions and races. Exact ordering and signal semantics remain open.</p>
 <a class="diagram-link" href="#07-lifecycle">View corresponding diagram →</a></article><article class="doc-page" id="doc-execution-concurrency"><div class="path">docs/execution/concurrency.md · Proposed v0.1</div><h1>Scheduling and concurrency</h1>
 <p>Admit work only when configured capacity permits. An illustrative scheduler tracks ready work, active attempts and waiting executions separately. Suspended work should not consume an active worker slot when its state is safely persisted. Apply tenant quotas, bounded queues and fairness rather than letting one workload monopolize resources.</p>
-<p>Research queue structures, batching, work stealing or partitioning as appropriate, and push vs pull dispatch. Compare throughput, tail latency, fairness, starvation, memory per suspended run and overload behavior. Define how worker capacity is advertised and reclaimed; do not assume one worker equals one execution.</p>
-<p>Start with a single scheduler and bounded worker slots; distribute only after a measured bottleneck or reliability requirement.</p>
+<p>Define how worker capacity is advertised and reclaimed; do not assume one worker equals one execution.</p>
 <a class="diagram-link" href="#08-concurrency">View corresponding diagram →</a></article><article class="doc-page" id="doc-execution-recovery"><div class="path">docs/execution/recovery.md · Proposed v0.1</div><h1>Crash recovery</h1>
 <p>If a worker dies after making an external effect but before reporting the result, the engine can reassign the logical operation once the old attempt is no longer valid. Fence stale attempts and retain the same logical operation identity. Retry external effects only under an explicit idempotency or reconciliation contract.</p>
 <p>A provider that supports idempotency may return the prior outcome. If it does not, the system may have an uncertain outcome requiring application reconciliation. Do not promise exactly-once side effects.</p>
-<h2>Failure experiments</h2>
+<h2>Failure scenarios</h2>
 <p>Kill the worker before and after its effect and before and after result commit. Restart the engine, interrupt storage, partition a worker and submit late results. Assert no committed progress disappears, stale results cannot win and retry limits are respected. Define the failure model for disk loss, replication and disaster recovery separately.</p>
-<a class="diagram-link" href="#09-recovery">View corresponding diagram →</a></article><article class="doc-page" id="doc-research-plan"><div class="path">docs/research/plan.md · Proposed v0.1</div><h1>Research plan</h1>
-<p>Study Restate, Temporal, Hatchet, DBOS, Inngest and Obelisk. Inspect dispatch, persistence, retry semantics and operational requirements at pinned versions. Compare equivalent guarantees; a non-durable baseline is useful but not equivalent to durable execution.</p>
-<table>
-<thead>
-<tr>
-  <th>Hypothesis</th>
-  <th>Experiment</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-  <td>Batch commits improve throughput</td>
-  <td>Vary batch size at fixed durability and measure tail latency</td>
-</tr>
-<tr>
-  <td>Suspended runs release resources</td>
-  <td>Increase waiting workload; measure memory and wake latency</td>
-</tr>
-<tr>
-  <td>Push/pull choice affects efficiency</td>
-  <td>Same worker capacity and work distribution; measure idle cost and throughput</td>
-</tr>
-<tr>
-  <td>Compact progress representation improves recovery</td>
-  <td>Compare journal and checkpoints across long runs and crashes</td>
-</tr>
-</tbody>
-</table>
-<h2>Research workflow</h2>
-<p>Record a question, competing designs, hypothesis, baseline, workload, acceptance criterion and result. Publish failures and limitations alongside improvements. No performance claim is accepted without reproducible measurements.</p>
-</article><article class="doc-page" id="doc-benchmarks-methodology"><div class="path">docs/benchmarks/methodology.md · Proposed v0.1</div><h1>Benchmark methodology</h1>
-<p>Measure durable executions/second, p50/p95/p99 scheduling and completion latency, CPU per completed operation, RSS per active/suspended execution, idle footprint, maximum sustainable concurrency, backlog growth and recovery time. Include failed/duplicate operations and durability violations. Use no-op, fixed-I/O, multi-step, timer, burst and crash workloads. Compare equivalent persistence and acknowledgement semantics; include worker and storage costs.</p>
-<h2>Reproducibility</h2>
-<p>Pin commits, runtime versions, hardware, deployment settings, dataset and random seeds where relevant. Warm up, repeat trials, report sample counts and distributions, and retain raw machine-readable results. Avoid comparing different guarantees or hiding error rates. Use a dedicated measurement environment for release claims; CI smoke checks are not authoritative performance measurements. Record results under <code>benchmarks/</code> only after an actual experiment.</p>
-</article><article class="doc-page" id="doc-verification-test-strategy"><div class="path">docs/verification/test-strategy.md · Proposed v0.1</div><h1>Verification and roadmap</h1>
-<p>Start with one worker and durable acceptance; add step commit and retry; introduce timers, recovery and fencing; add capacity limits and parallel workers; evaluate distributed scheduling and storage. Each slice supports a deterministic generic handler plus a runtime integration scenario.</p>
+<a class="diagram-link" href="#09-recovery">View corresponding diagram →</a></article><article class="doc-page" id="doc-verification-test-strategy"><div class="path">docs/verification/test-strategy.md · Proposed v0.1</div><h1>Verification</h1>
 <h2>Test pyramid</h2>
 <ul>
 <li>Unit: domain rules and transitions with deterministic fixtures.</li>
@@ -265,9 +229,8 @@
 <li>End-to-end: a minimal Agent Server deployment using the runtime and engine.</li>
 <li>Fault injection: restart, disconnect, duplicate delivery and overload.</li>
 <li>Security: adversarial inputs, denied access and resource limits.</li>
-<li>Benchmark: regression comparison against a pinned baseline.</li>
 </ul>
-<p>A slice is complete when its contract, tests, documentation and known limitations agree. Larger load tests run outside noisy PR environments. A failing correctness or security invariant blocks performance claims.</p>
+<p>A change is complete when its contract, tests, documentation and known limitations agree. A failing correctness or security invariant blocks performance claims.</p>
 </article><article class="doc-page" id="doc-decisions-README"><div class="path">docs/decisions/README.md · Proposed v0.1</div><h1>Architecture decisions</h1>
 <p>Use short numbered architecture decision records (ADRs). Status: proposed, accepted, superseded or rejected. A diagram does not constitute acceptance of a design decision.</p>
 <h2>ADR template</h2>
@@ -278,7 +241,6 @@
 <li>Consequences: benefits, costs, risks and migration implications.</li>
 <li>Verification: tests, benchmark links and review criteria.</li>
 </ul>
-<p>Initial decisions to investigate: dispatch protocol, storage model, recovery representation, consistency guarantees and embedded deployment.</p>
 </article><article class="doc-page" id="doc-contributing-documentation"><div class="path">docs/contributing/documentation.md · Proposed v0.1</div><h1>Contributor guide to the architecture</h1>
 <p>Begin with system context and components, then read the primary execution journey. Read the relevant lifecycle, security and dependency/data ownership pages before changing a module. Use diagrams as a map, not a substitute for tests or code.</p>
 <h2>Documentation changes</h2>

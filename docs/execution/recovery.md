@@ -6,7 +6,7 @@ If a worker dies after making an external effect but before reporting the result
 
 A provider that supports idempotency may return the prior outcome. If it does not, the system may have an uncertain outcome requiring application reconciliation. Do not promise exactly-once side effects.
 
-## Failure experiments
+## Failure scenarios
 Kill the worker before and after its effect and before and after result commit. Restart the engine, interrupt storage, partition a worker and submit late results. Assert no committed progress disappears, stale results cannot win and retry limits are respected. Define the failure model for disk loss, replication and disaster recovery separately.
 
 ## Diagram
