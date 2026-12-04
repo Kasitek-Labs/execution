@@ -258,6 +258,12 @@ pub fn app(state: AppState) -> Router {
             post(register_contract).get(get_contract),
         )
         .route("/v1/workloads/:name/impact", get(impact))
+        .route("/v1/worker/run-sessions/lease", post(worker_run_session_lease))
+        .route("/v1/worker/run-sessions/:id/heartbeat", post(worker_run_session_heartbeat))
+        .route("/v1/worker/run-sessions/:id/steps", post(worker_run_session_commit))
+        .route("/v1/worker/run-sessions/:id/complete", post(worker_run_session_complete))
+        .route("/v1/worker/run-sessions/:id/fail", post(worker_run_session_fail))
+        .route("/v1/worker/run-sessions/:id/suspend", post(worker_run_session_suspend))
         .route("/v1/worker/lease", post(worker_lease))
         .route("/v1/worker/heartbeat", post(worker_heartbeat))
         .route("/v1/worker/steps", post(worker_commit))
@@ -763,6 +769,146 @@ async fn worker_heartbeat(
     Ok(Json(
         engine.heartbeat(&request.lease, request.lease_ms).await?,
     ))
+}
+
+async fn worker_run_session_lease(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LeaseRequest>,
+) -> Result<Json<Option<Lease>>, ApiError> {
+    authorize(&state, &headers)?;
+    authorize_worker(
+        &state,
+        &headers,
+        "POST",
+        "/v1/worker/run-sessions/lease",
+    )?;
+    let mut engine = state.engine.lock().await;
+    let lease = engine.lease(request.worker_id, request.lease_ms).await?;
+    if lease.is_some() {
+        state.metrics.leases.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(Json(lease))
+}
+
+fn ensure_run(lease: &Lease, id: &str) -> Result<(), ApiError> {
+    if lease.execution_id.as_str() == id {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("lease execution does not match run session"))
+    }
+}
+
+async fn worker_run_session_heartbeat(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<HeartbeatRequest>,
+) -> Result<Json<Lease>, ApiError> {
+    authorize(&state, &headers)?;
+    ensure_run(&request.lease, &id)?;
+    authorize_worker(
+        &state,
+        &headers,
+        "POST",
+        &format!("/v1/worker/run-sessions/{id}/heartbeat"),
+    )?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(
+        engine.heartbeat(&request.lease, request.lease_ms).await?,
+    ))
+}
+
+async fn worker_run_session_commit(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<CommitStepRequest>,
+) -> Result<Json<engine_contracts::StepRecord>, ApiError> {
+    authorize(&state, &headers)?;
+    ensure_run(&request.lease, &id)?;
+    authorize_worker(
+        &state,
+        &headers,
+        "POST",
+        &format!("/v1/worker/run-sessions/{id}/steps"),
+    )?;
+    state.metrics.steps.fetch_add(1, Ordering::Relaxed);
+    let mut engine = state.engine.lock().await;
+    let input = state.payload.protect(request.input)?;
+    let output = state.payload.protect(request.output)?;
+    let mut step = engine
+        .commit_step(&request.lease, request.key, request.kind, input, output)
+        .await?;
+    step.input = state.payload.reveal(step.input)?;
+    step.output = state.payload.reveal(step.output)?;
+    Ok(Json(step))
+}
+
+async fn worker_run_session_complete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<CompleteRequest>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    ensure_run(&request.lease, &id)?;
+    authorize_worker(
+        &state,
+        &headers,
+        "POST",
+        &format!("/v1/worker/run-sessions/{id}/complete"),
+    )?;
+    let mut engine = state.engine.lock().await;
+    let output = state.payload.protect(request.output)?;
+    Ok(Json(reveal_execution(
+        &state,
+        engine.complete(&request.lease, output).await?,
+    )?))
+}
+
+async fn worker_run_session_fail(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<FailRequest>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    ensure_run(&request.lease, &id)?;
+    authorize_worker(
+        &state,
+        &headers,
+        "POST",
+        &format!("/v1/worker/run-sessions/{id}/fail"),
+    )?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(reveal_execution(
+        &state,
+        engine.fail(&request.lease, request.error).await?,
+    )?))
+}
+
+async fn worker_run_session_suspend(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<SuspendRequest>,
+) -> Result<Json<engine_contracts::SuspendOutcome>, ApiError> {
+    authorize(&state, &headers)?;
+    ensure_run(&request.lease, &id)?;
+    authorize_worker(
+        &state,
+        &headers,
+        "POST",
+        &format!("/v1/worker/run-sessions/{id}/suspend"),
+    )?;
+    let mut engine = state.engine.lock().await;
+    let mut wait = request.wait;
+    if let WaitKind::Approval { request, .. } = &mut wait {
+        *request = state.payload.protect(request.clone())?;
+    }
+    let outcome = engine.suspend(&request.lease, request.op_id, wait).await?;
+    Ok(Json(reveal_suspend(&state, outcome)?))
 }
 
 async fn worker_commit(
