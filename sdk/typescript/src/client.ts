@@ -14,6 +14,7 @@ export interface EngineClientOptions {
   baseUrl: string;
   token?: string;
   tenantId?: string;
+  workerSecret?: string;
   fetchImpl?: typeof fetch;
 }
 
@@ -31,13 +32,25 @@ export class EngineClient {
   private readonly baseUrl: string;
   private readonly token?: string;
   private readonly tenantId: string;
+  private readonly workerSecret?: string;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: EngineClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/$/, "");
     this.token = options.token;
     this.tenantId = options.tenantId ?? "default";
+    this.workerSecret = options.workerSecret;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  }
+
+  withWorkerSecret(secret: string): EngineClient {
+    return new EngineClient({
+      baseUrl: this.baseUrl,
+      token: this.token,
+      tenantId: this.tenantId,
+      workerSecret: secret,
+      fetchImpl: this.fetchImpl,
+    });
   }
 
   async submit(command: SubmitExecution): Promise<Execution> {
@@ -112,14 +125,19 @@ export class EngineClient {
   }
 
   async lease(workerId: string, leaseMs: number): Promise<Lease | null> {
-    return this.post("/v1/worker/lease", {
-      worker_id: workerId,
-      lease_ms: leaseMs,
-    });
+    return this.postWorker(
+      "/v1/worker/lease",
+      { worker_id: workerId, lease_ms: leaseMs },
+      workerId,
+    );
   }
 
   async heartbeat(lease: Lease, leaseMs: number): Promise<Lease> {
-    return this.post("/v1/worker/heartbeat", { lease, lease_ms: leaseMs });
+    return this.postWorker(
+      "/v1/worker/heartbeat",
+      { lease, lease_ms: leaseMs },
+      lease.worker_id,
+    );
   }
 
   async commitStep(
@@ -129,18 +147,30 @@ export class EngineClient {
     input: JsonValue,
     output: JsonValue,
   ): Promise<StepRecord> {
-    return this.post("/v1/worker/steps", { lease, key, kind, input, output });
+    return this.postWorker(
+      "/v1/worker/steps",
+      { lease, key, kind, input, output },
+      lease.worker_id,
+    );
   }
 
   async complete(lease: Lease, output: JsonValue): Promise<Execution> {
-    return this.post("/v1/worker/complete", { lease, output });
+    return this.postWorker(
+      "/v1/worker/complete",
+      { lease, output },
+      lease.worker_id,
+    );
   }
 
   async fail(
     lease: Lease,
     error: { code: string; message: string; retryable: boolean; details?: JsonValue },
   ): Promise<Execution> {
-    return this.post("/v1/worker/fail", { lease, error });
+    return this.postWorker(
+      "/v1/worker/fail",
+      { lease, error },
+      lease.worker_id,
+    );
   }
 
   async suspend(
@@ -148,7 +178,11 @@ export class EngineClient {
     opId: string,
     wait: WaitKind,
   ): Promise<SuspendOutcome> {
-    return this.post("/v1/worker/suspend", { lease, op_id: opId, wait });
+    return this.postWorker(
+      "/v1/worker/suspend",
+      { lease, op_id: opId, wait },
+      lease.worker_id,
+    );
   }
 
   async tick(): Promise<unknown[]> {
@@ -181,11 +215,19 @@ export class EngineClient {
     key: string,
     value: JsonValue,
   ): Promise<Execution> {
-    return this.post("/v1/worker/state", { lease, key, value });
+    return this.postWorker(
+      "/v1/worker/state",
+      { lease, key, value },
+      lease.worker_id,
+    );
   }
 
   async deleteState(lease: Lease, key: string): Promise<Execution> {
-    return this.post("/v1/worker/state/delete", { lease, key });
+    return this.postWorker(
+      "/v1/worker/state/delete",
+      { lease, key },
+      lease.worker_id,
+    );
   }
 
   async charge(
@@ -193,16 +235,38 @@ export class EngineClient {
     tokens: number,
     costMicros: number,
   ): Promise<Execution> {
-    return this.post("/v1/worker/usage", {
-      lease,
-      tokens,
-      cost_micros: costMicros,
-    });
+    return this.postWorker(
+      "/v1/worker/usage",
+      { lease, tokens, cost_micros: costMicros },
+      lease.worker_id,
+    );
   }
 
   private async getJson<T>(path: string): Promise<T> {
     const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
       headers: this.headers(),
+    });
+    return this.parse<T>(response);
+  }
+
+  private async postWorker<T>(
+    path: string,
+    body: unknown,
+    workerId: string,
+  ): Promise<T> {
+    const headers = this.headers("application/json", "application/json");
+    if (this.workerSecret) {
+      const timestamp = Date.now();
+      const canonical = `${timestamp}\nPOST\n${path}\n${workerId}`;
+      const signature = await hmacHex(this.workerSecret, canonical);
+      headers.set("x-worker-id", workerId);
+      headers.set("x-worker-timestamp", String(timestamp));
+      headers.set("x-worker-signature", signature);
+    }
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
     });
     return this.parse<T>(response);
   }
@@ -237,4 +301,19 @@ export class EngineClient {
     }
     return (await response.json()) as T;
   }
+}
+
+async function hmacHex(secret: string, message: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(message));
+  return [...new Uint8Array(signature)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
 }

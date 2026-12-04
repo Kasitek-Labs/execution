@@ -5,7 +5,7 @@ use crate::store::Store;
 use engine_contracts::{
     Budget, DeployImpact, EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId,
     FailureOutcome, ImpactExecution, JsonValue, Lease, SignalOutcome, StepCommitOutcome, StepKey,
-    StepKind, StepRecord, SubmitExecution, SuspendOutcome, WaitId, WaitKind, WaitResolution,
+    StepKind, StepRecord, SubmitExecution, SuspendOutcome, Usage, WaitId, WaitKind, WaitResolution,
     WorkerId, WorkloadContract,
 };
 use std::collections::BTreeMap;
@@ -193,7 +193,9 @@ impl<S: Store> Engine<S> {
             })
             .await?;
         self.events.extend(events);
-        self.get(&lease.execution_id).await
+        let execution = self.get(&lease.execution_id).await?;
+        self.release_parent(&execution).await?;
+        Ok(execution)
     }
 
     pub async fn fail(
@@ -228,11 +230,13 @@ impl<S: Store> Engine<S> {
             })
             .await?;
         self.events.extend(events);
-        match outcome {
+        let execution = match outcome {
             FailureOutcome::RetryScheduled { .. } | FailureOutcome::Failed => {
-                self.get(&lease.execution_id).await
+                self.get(&lease.execution_id).await?
             }
-        }
+        };
+        self.release_parent(&execution).await?;
+        Ok(execution)
     }
 
     pub async fn suspend(
@@ -374,6 +378,27 @@ impl<S: Store> Engine<S> {
             })
             .await?;
         self.events.extend(events);
+        let execution = self.get(id).await?;
+        self.release_parent(&execution).await?;
+        Ok(())
+    }
+
+    async fn release_parent(&mut self, child: &Execution) -> Result<(), EngineError> {
+        let Some(parent_id) = child.parent_id.as_ref() else {
+            return Ok(());
+        };
+        if child.budget.max_tokens.is_none() && child.budget.max_cost_micros.is_none() {
+            return Ok(());
+        }
+        let parent_id = parent_id.clone();
+        let budget = child.budget.clone();
+        let usage = child.usage.clone();
+        self.store
+            .update(&parent_id, |parent| {
+                parent.release_budget(&budget, &usage);
+                Ok(((), Vec::new()))
+            })
+            .await?;
         Ok(())
     }
 
@@ -459,6 +484,56 @@ impl<S: Store> Engine<S> {
             ready_event,
         ];
         self.store.insert(execution.clone(), events.clone()).await?;
+        self.events.extend(events);
+        Ok(execution)
+    }
+
+    /// Submit a child with an atomic reservation against the parent budget.
+    pub async fn submit_child_with_budget(
+        &mut self,
+        parent_id: &ExecutionId,
+        command: SubmitExecution,
+        budget: Budget,
+    ) -> Result<Execution, EngineError> {
+        let parent = self.get(parent_id).await?;
+        if parent.is_terminal() {
+            return Err(EngineError::Conflict("parent is terminal".into()));
+        }
+        if self.children(parent_id).await?.len() >= MAX_CHILDREN {
+            return Err(EngineError::Conflict(format!(
+                "maximum children per execution ({MAX_CHILDREN}) exceeded"
+            )));
+        }
+        let now = self.clock.now();
+        self.store
+            .update(parent_id, |parent| {
+                parent.reserve_budget(&budget)?;
+                parent.updated_at = now;
+                Ok(((), Vec::new()))
+            })
+            .await?;
+
+        let mut execution = Execution::accept(command, now)?;
+        execution.attach_parent(&parent, MAX_EXECUTION_DEPTH, now)?;
+        execution.budget = budget.clone();
+        let ready_event = execution.mark_ready(now)?;
+        let events = vec![
+            ExecutionEvent::Accepted {
+                execution_id: execution.id.clone(),
+                at: now,
+            },
+            ready_event,
+        ];
+        if let Err(error) = self.store.insert(execution.clone(), events.clone()).await {
+            let _ = self
+                .store
+                .update(parent_id, |parent| {
+                    parent.release_budget(&budget, &Usage::default());
+                    Ok(((), Vec::new()))
+                })
+                .await;
+            return Err(error);
+        }
         self.events.extend(events);
         Ok(execution)
     }
