@@ -41,6 +41,16 @@
     "/v1/executions/{id}/events": {
       "get": { "summary": "Stream persisted execution events as SSE", "responses": { "200": { "description": "SSE" } } }
     },
+    "/v1/executions/{id}/children": {
+      "post": { "summary": "Submit a child execution", "responses": { "200": { "description": "Child execution" } } },
+      "get": { "summary": "List child executions", "responses": { "200": { "description": "Children" } } }
+    },
+    "/v1/executions/{id}/budget": {
+      "post": { "summary": "Set an execution budget", "responses": { "200": { "description": "Execution" } } }
+    },
+    "/v1/executions/{id}/state": {
+      "get": { "summary": "Read keyed state", "responses": { "200": { "description": "State map" } } }
+    },
     "/v1/executions/{id}/waits/{wait_id}/resolve": {
       "post": { "summary": "Resolve a wait", "responses": { "200": { "description": "Execution" } } }
     },
@@ -71,6 +81,15 @@
     },
     "/v1/worker/suspend": {
       "post": { "summary": "Suspend on a wait", "responses": { "200": { "description": "Suspend outcome" } } }
+    },
+    "/v1/worker/state": {
+      "post": { "summary": "Set keyed state under a lease", "responses": { "200": { "description": "Execution" } } }
+    },
+    "/v1/worker/state/delete": {
+      "post": { "summary": "Delete keyed state under a lease", "responses": { "200": { "description": "Execution" } } }
+    },
+    "/v1/worker/usage": {
+      "post": { "summary": "Charge token/cost usage", "responses": { "200": { "description": "Execution" } } }
     },
     "/v1/admin/tick": {
       "post": { "summary": "Advance timers, retries, and expired leases", "responses": { "200": { "description": "Emitted events" } } }

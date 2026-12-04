@@ -1,4 +1,5 @@
 import type {
+  Budget,
   Execution,
   JsonValue,
   Lease,
@@ -88,8 +89,12 @@ export class EngineClient {
   }
 
   async events(id: string): Promise<unknown[]> {
+    return this.eventsAfter(id, 0);
+  }
+
+  async eventsAfter(id: string, after: number): Promise<unknown[]> {
     const response = await this.fetchImpl(
-      `${this.baseUrl}/v1/executions/${encodeURIComponent(id)}/events`,
+      `${this.baseUrl}/v1/executions/${encodeURIComponent(id)}/events?after=${after}`,
       { headers: this.headers("text/event-stream") },
     );
     if (!response.ok) {
@@ -148,6 +153,51 @@ export class EngineClient {
 
   async tick(): Promise<unknown[]> {
     return this.post("/v1/admin/tick", {});
+  }
+
+  async submitChild(parentId: string, command: SubmitExecution): Promise<Execution> {
+    return this.post(
+      `/v1/executions/${encodeURIComponent(parentId)}/children`,
+      command,
+    );
+  }
+
+  async children(parentId: string): Promise<Execution[]> {
+    return this.getJson(
+      `/v1/executions/${encodeURIComponent(parentId)}/children`,
+    );
+  }
+
+  async setBudget(id: string, budget: Budget): Promise<Execution> {
+    return this.post(`/v1/executions/${encodeURIComponent(id)}/budget`, budget);
+  }
+
+  async getState(id: string): Promise<Record<string, JsonValue>> {
+    return this.getJson(`/v1/executions/${encodeURIComponent(id)}/state`);
+  }
+
+  async setState(
+    lease: Lease,
+    key: string,
+    value: JsonValue,
+  ): Promise<Execution> {
+    return this.post("/v1/worker/state", { lease, key, value });
+  }
+
+  async deleteState(lease: Lease, key: string): Promise<Execution> {
+    return this.post("/v1/worker/state/delete", { lease, key });
+  }
+
+  async charge(
+    lease: Lease,
+    tokens: number,
+    costMicros: number,
+  ): Promise<Execution> {
+    return this.post("/v1/worker/usage", {
+      lease,
+      tokens,
+      cost_micros: costMicros,
+    });
   }
 
   private async getJson<T>(path: string): Promise<T> {

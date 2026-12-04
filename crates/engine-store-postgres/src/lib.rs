@@ -544,7 +544,10 @@ fn event_at(event: &ExecutionEvent) -> Timestamp {
         | ExecutionEvent::Cancelled { at, .. }
         | ExecutionEvent::Paused { at, .. }
         | ExecutionEvent::Resumed { at, .. }
-        | ExecutionEvent::VersionReassigned { at, .. } => *at,
+        | ExecutionEvent::VersionReassigned { at, .. }
+        | ExecutionEvent::StateChanged { at, .. }
+        | ExecutionEvent::StateDeleted { at, .. }
+        | ExecutionEvent::BudgetExceeded { at, .. } => *at,
     }
 }
 

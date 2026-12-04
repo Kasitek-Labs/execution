@@ -1,6 +1,6 @@
 use engine_client::{Client, ClientError};
 use engine_contracts::{
-    ExecutionId, RetryPolicy, StepContract, StepKey, StepKind, SubmitExecution, WaitKind,
+    Budget, ExecutionId, RetryPolicy, StepContract, StepKey, StepKind, SubmitExecution, WaitKind,
     WaitResolution, WorkerId, WorkloadRef,
 };
 use engine_core::{Engine, SystemClock};
@@ -300,5 +300,72 @@ async fn http_deploy_impact_and_version_reassign() {
         .complete(&lease, &json!({ "done": true }))
         .await
         .expect("complete");
+    handle.abort();
+}
+
+#[tokio::test]
+async fn http_children_state_budget_and_usage() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+    let parent = client.submit(&submit("parent")).await.expect("parent");
+    let child = client
+        .submit_child(&parent.id, &submit("child"))
+        .await
+        .expect("child");
+    assert_eq!(child.parent_id.as_ref(), Some(&parent.id));
+    let children = client.children(&parent.id).await.expect("children");
+    assert_eq!(children.len(), 1);
+
+    client
+        .set_budget(
+            &child.id,
+            &Budget {
+                max_tokens: Some(5),
+                max_cost_micros: None,
+            },
+        )
+        .await
+        .expect("budget");
+
+    let parent_lease = client
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect("lease")
+        .expect("parent work");
+    client
+        .complete(&parent_lease, &json!({}))
+        .await
+        .expect("parent complete");
+
+    let lease = client
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect("lease")
+        .expect("child work");
+    client
+        .set_state(&lease, "cart", &json!({ "items": 2 }))
+        .await
+        .expect("set state");
+    let state = client.get_state(&child.id).await.expect("state");
+    assert_eq!(state["cart"]["items"], 2);
+
+    let charged = client.charge(&lease, 6, 0).await.expect("charge");
+    assert!(charged.budget_exceeded);
+    assert_eq!(charged.usage.tokens, 6);
+
+    let all = client.events(&child.id).await.expect("events");
+    let after = client
+        .events_after(&child.id, 2)
+        .await
+        .expect("events after");
+    assert!(after.len() < all.len());
+    assert!(!after.is_empty());
+
+    client
+        .delete_state(&lease, "cart")
+        .await
+        .expect("delete state");
+    assert!(client.get_state(&child.id).await.expect("state").is_empty());
+    client.complete(&lease, &json!({})).await.expect("complete");
     handle.abort();
 }

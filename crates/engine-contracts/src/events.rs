@@ -105,4 +105,20 @@ pub enum ExecutionEvent {
         to_version: String,
         at: Timestamp,
     },
+    StateChanged {
+        execution_id: ExecutionId,
+        key: String,
+        at: Timestamp,
+    },
+    StateDeleted {
+        execution_id: ExecutionId,
+        key: String,
+        at: Timestamp,
+    },
+    BudgetExceeded {
+        execution_id: ExecutionId,
+        tokens: u64,
+        cost_micros: u64,
+        at: Timestamp,
+    },
 }

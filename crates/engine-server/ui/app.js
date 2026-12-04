@@ -8,6 +8,7 @@ const state = {
   selected: null,
   detail: null,
   events: [],
+  children: [],
 };
 
 function el(tag, attributes = {}, ...children) {
@@ -121,12 +122,14 @@ async function selectRun(id, scroll = true) {
   state.selected = id;
   renderRuns();
   try {
-    const [detail, events] = await Promise.all([
+    const [detail, events, children] = await Promise.all([
       api(`/v1/executions/${encodeURIComponent(id)}`),
       loadEvents(id),
+      api(`/v1/executions/${encodeURIComponent(id)}/children`),
     ]);
     state.detail = detail;
     state.events = events;
+    state.children = children;
     renderDetail();
     if (scroll) $("detail").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (error) {
@@ -195,6 +198,13 @@ function renderDetail() {
       card("Attempts", (detail.attempts ?? []).length),
       card("Tokens", usage.totalTokens),
       card("Cost", `$${usage.costUsd.toFixed(4)}`),
+      card(
+        "Budget",
+        detail.budget?.max_tokens
+          ? `${detail.usage?.tokens ?? 0} / ${detail.budget.max_tokens}`
+          : "unlimited",
+      ),
+      card("Depth", detail.depth ?? 0),
     ),
     el(
       "div",
@@ -210,10 +220,33 @@ function renderDetail() {
     impactCard(detail, liveSameVersion),
     section("Wait", detail.wait ? el("pre", { text: json(detail.wait) }) : el("p", { class: "muted", text: "No active wait." })),
     section("Result", detail.result ? el("pre", { text: json(detail.result) }) : el("p", { class: "muted", text: "No result yet." })),
+    section(
+      "State",
+      detail.state && Object.keys(detail.state).length
+        ? el("pre", { text: json(detail.state) })
+        : el("p", { class: "muted", text: "No keyed state." }),
+    ),
+    section("Children", childrenList(state.children)),
     section("Steps", stepsTable(steps)),
     section("Attempts", attemptsTable(detail.attempts ?? [])),
     section("Events", timeline(state.events)),
   );
+}
+
+function childrenList(children) {
+  if (!children.length) return el("p", { class: "muted", text: "No child executions." });
+  const list = el("div", { class: "timeline" });
+  for (const child of children) {
+    list.append(
+      el(
+        "div",
+        { class: "event", onclick: () => selectRun(child.id) },
+        el("div", { class: "type", text: child.id }),
+        el("div", { class: "at", text: `${child.status} · depth ${child.depth ?? "?"}` }),
+      ),
+    );
+  }
+  return list;
 }
 
 function card(label, value) {

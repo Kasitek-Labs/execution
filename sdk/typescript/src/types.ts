@@ -29,7 +29,24 @@ export interface Execution {
   status: string;
   steps: Record<string, StepRecord>;
   result?: JsonValue | null;
+  parent_id?: string | null;
+  root_id?: string | null;
+  depth?: number;
+  budget?: Budget;
+  usage?: Usage;
+  budget_exceeded?: boolean;
+  state?: Record<string, JsonValue>;
   [key: string]: unknown;
+}
+
+export interface Budget {
+  max_tokens?: number | null;
+  max_cost_micros?: number | null;
+}
+
+export interface Usage {
+  tokens: number;
+  cost_micros: number;
 }
 
 export interface RetryPolicy {
