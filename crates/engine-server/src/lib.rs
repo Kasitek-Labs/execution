@@ -15,7 +15,8 @@ use engine_contracts::{
     EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue, Lease, StepKey,
     StepKind, SubmitExecution, WaitId, WaitKind, WaitResolution, WorkerId,
 };
-use engine_core::Engine;
+use engine_core::{Engine, Store};
+use engine_store_postgres::PgStore;
 use engine_store_sqlite::SqliteStore;
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,84 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
+
+/// Store selected by the server binary.
+pub enum ServerStore {
+    Sqlite(SqliteStore),
+    Postgres(PgStore),
+}
+
+impl ServerStore {
+    /// Read persisted events for one execution.
+    pub async fn events(&self, id: &ExecutionId) -> Result<Vec<ExecutionEvent>, EngineError> {
+        match self {
+            Self::Sqlite(store) => store.events(id),
+            Self::Postgres(store) => store.events(id).await,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Store for ServerStore {
+    async fn insert(
+        &mut self,
+        execution: Execution,
+        events: Vec<ExecutionEvent>,
+    ) -> Result<(), EngineError> {
+        match self {
+            Self::Sqlite(store) => store.insert(execution, events).await,
+            Self::Postgres(store) => store.insert(execution, events).await,
+        }
+    }
+
+    async fn get(&self, id: &ExecutionId) -> Result<Option<Execution>, EngineError> {
+        match self {
+            Self::Sqlite(store) => store.get(id).await,
+            Self::Postgres(store) => store.get(id).await,
+        }
+    }
+
+    async fn update<F, T>(
+        &mut self,
+        id: &ExecutionId,
+        update: F,
+    ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
+    where
+        F: FnOnce(&mut Execution) -> Result<(T, Vec<ExecutionEvent>), EngineError> + Send,
+        T: Send,
+    {
+        match self {
+            Self::Sqlite(store) => store.update(id, update).await,
+            Self::Postgres(store) => store.update(id, update).await,
+        }
+    }
+
+    async fn find_by_idempotency(&self, key: &str) -> Result<Option<ExecutionId>, EngineError> {
+        match self {
+            Self::Sqlite(store) => store.find_by_idempotency(key).await,
+            Self::Postgres(store) => store.find_by_idempotency(key).await,
+        }
+    }
+
+    async fn list(&self) -> Result<Vec<Execution>, EngineError> {
+        match self {
+            Self::Sqlite(store) => store.list().await,
+            Self::Postgres(store) => store.list().await,
+        }
+    }
+
+    async fn claim_next(
+        &mut self,
+        worker: &WorkerId,
+        now: engine_contracts::Timestamp,
+        lease_ms: u64,
+    ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError> {
+        match self {
+            Self::Sqlite(store) => store.claim_next(worker, now, lease_ms).await,
+            Self::Postgres(store) => store.claim_next(worker, now, lease_ms).await,
+        }
+    }
+}
 
 /// Server configuration.
 #[derive(Debug, Clone)]
@@ -46,13 +125,13 @@ impl Default for ServerConfig {
 /// Shared server state.
 #[derive(Clone)]
 pub struct AppState {
-    pub engine: Arc<Mutex<Engine<SqliteStore>>>,
+    pub engine: Arc<Mutex<Engine<ServerStore>>>,
     pub config: ServerConfig,
 }
 
 impl AppState {
     #[must_use]
-    pub fn new(engine: Engine<SqliteStore>, config: ServerConfig) -> Self {
+    pub fn new(engine: Engine<ServerStore>, config: ServerConfig) -> Self {
         Self {
             engine: Arc::new(Mutex::new(engine)),
             config,
@@ -115,6 +194,7 @@ async fn ready(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
     let engine = state.engine.lock().await;
     engine
         .list()
+        .await
         .map(|_| StatusCode::OK)
         .map_err(ApiError::from)
 }
@@ -133,7 +213,7 @@ async fn submit(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.submit(command)?))
+    Ok(Json(engine.submit(command).await?))
 }
 
 async fn list_executions(
@@ -142,7 +222,7 @@ async fn list_executions(
 ) -> Result<Json<Vec<Execution>>, ApiError> {
     authorize(&state, &headers)?;
     let engine = state.engine.lock().await;
-    Ok(Json(engine.list()?))
+    Ok(Json(engine.list().await?))
 }
 
 async fn get_execution(
@@ -152,7 +232,7 @@ async fn get_execution(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let engine = state.engine.lock().await;
-    Ok(Json(engine.get(&ExecutionId::from(id.as_str()))?))
+    Ok(Json(engine.get(&ExecutionId::from(id.as_str())).await?))
 }
 
 async fn get_step(
@@ -162,10 +242,11 @@ async fn get_step(
 ) -> Result<Json<Option<engine_contracts::StepRecord>>, ApiError> {
     authorize(&state, &headers)?;
     let engine = state.engine.lock().await;
-    Ok(Json(engine.get_step(
-        &ExecutionId::from(id.as_str()),
-        &StepKey::from(key),
-    )?))
+    Ok(Json(
+        engine
+            .get_step(&ExecutionId::from(id.as_str()), &StepKey::from(key))
+            .await?,
+    ))
 }
 
 async fn cancel(
@@ -177,7 +258,9 @@ async fn cancel(
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
     Ok(Json(
-        engine.cancel(&ExecutionId::from(id.as_str()), request.reason)?,
+        engine
+            .cancel(&ExecutionId::from(id.as_str()), request.reason)
+            .await?,
     ))
 }
 
@@ -188,7 +271,7 @@ async fn pause(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.pause(&ExecutionId::from(id.as_str()))?))
+    Ok(Json(engine.pause(&ExecutionId::from(id.as_str())).await?))
 }
 
 async fn resume(
@@ -198,7 +281,7 @@ async fn resume(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.resume(&ExecutionId::from(id.as_str()))?))
+    Ok(Json(engine.resume(&ExecutionId::from(id.as_str())).await?))
 }
 
 async fn signal(
@@ -209,11 +292,15 @@ async fn signal(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.signal(
-        &ExecutionId::from(id.as_str()),
-        request.name,
-        request.payload,
-    )?))
+    Ok(Json(
+        engine
+            .signal(
+                &ExecutionId::from(id.as_str()),
+                request.name,
+                request.payload,
+            )
+            .await?,
+    ))
 }
 
 async fn events(
@@ -224,7 +311,10 @@ async fn events(
     authorize(&state, &headers)?;
     let events = {
         let engine = state.engine.lock().await;
-        engine.store().events(&ExecutionId::from(id.as_str()))?
+        engine
+            .store()
+            .events(&ExecutionId::from(id.as_str()))
+            .await?
     };
     let stream = stream::iter(events.into_iter().map(|event| {
         let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_owned());
@@ -241,11 +331,15 @@ async fn resolve_wait(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.resolve_wait(
-        &ExecutionId::from(id.as_str()),
-        &WaitId::from(wait_id.as_str()),
-        resolution,
-    )?))
+    Ok(Json(
+        engine
+            .resolve_wait(
+                &ExecutionId::from(id.as_str()),
+                &WaitId::from(wait_id.as_str()),
+                resolution,
+            )
+            .await?,
+    ))
 }
 
 async fn worker_lease(
@@ -255,7 +349,9 @@ async fn worker_lease(
 ) -> Result<Json<Option<Lease>>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.lease(request.worker_id, request.lease_ms)?))
+    Ok(Json(
+        engine.lease(request.worker_id, request.lease_ms).await?,
+    ))
 }
 
 async fn worker_heartbeat(
@@ -265,7 +361,9 @@ async fn worker_heartbeat(
 ) -> Result<Json<Lease>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.heartbeat(&request.lease, request.lease_ms)?))
+    Ok(Json(
+        engine.heartbeat(&request.lease, request.lease_ms).await?,
+    ))
 }
 
 async fn worker_commit(
@@ -275,13 +373,17 @@ async fn worker_commit(
 ) -> Result<Json<engine_contracts::StepRecord>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.commit_step(
-        &request.lease,
-        request.key,
-        request.kind,
-        request.input,
-        request.output,
-    )?))
+    Ok(Json(
+        engine
+            .commit_step(
+                &request.lease,
+                request.key,
+                request.kind,
+                request.input,
+                request.output,
+            )
+            .await?,
+    ))
 }
 
 async fn worker_complete(
@@ -291,7 +393,7 @@ async fn worker_complete(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.complete(&request.lease, request.output)?))
+    Ok(Json(engine.complete(&request.lease, request.output).await?))
 }
 
 async fn worker_fail(
@@ -301,7 +403,7 @@ async fn worker_fail(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.fail(&request.lease, request.error)?))
+    Ok(Json(engine.fail(&request.lease, request.error).await?))
 }
 
 async fn worker_suspend(
@@ -311,11 +413,11 @@ async fn worker_suspend(
 ) -> Result<Json<engine_contracts::SuspendOutcome>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.suspend(
-        &request.lease,
-        request.op_id,
-        request.wait,
-    )?))
+    Ok(Json(
+        engine
+            .suspend(&request.lease, request.op_id, request.wait)
+            .await?,
+    ))
 }
 
 async fn admin_tick(
@@ -324,7 +426,7 @@ async fn admin_tick(
 ) -> Result<Json<Vec<ExecutionEvent>>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(engine.tick()?))
+    Ok(Json(engine.tick().await?))
 }
 
 fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {

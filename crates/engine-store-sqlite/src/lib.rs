@@ -15,7 +15,7 @@ use std::time::Duration;
 
 /// A durable SQLite-backed store.
 pub struct SqliteStore {
-    connection: Connection,
+    connection: std::sync::Mutex<Connection>,
 }
 
 impl SqliteStore {
@@ -42,13 +42,15 @@ impl SqliteStore {
             .execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;")
             .map_err(store_error)?;
         migrate(&connection)?;
-        Ok(Self { connection })
+        Ok(Self {
+            connection: std::sync::Mutex::new(connection),
+        })
     }
 
     /// Read the events persisted for an execution.
     pub fn events(&self, id: &ExecutionId) -> Result<Vec<ExecutionEvent>, EngineError> {
-        let mut statement = self
-            .connection
+        let connection = self.connection.lock().map_err(lock_error)?;
+        let mut statement = connection
             .prepare("SELECT event_json FROM events WHERE execution_id = ?1 ORDER BY sequence ASC")
             .map_err(store_error)?;
         let rows = statement
@@ -64,7 +66,8 @@ impl SqliteStore {
 
     /// Purge terminal executions updated before `before`. Returns the row count.
     pub fn purge_terminal_before(&mut self, before: Timestamp) -> Result<usize, EngineError> {
-        let tx = self.connection.transaction().map_err(store_error)?;
+        let mut connection = self.connection.lock().map_err(lock_error)?;
+        let tx = connection.transaction().map_err(store_error)?;
         let count: i64 = tx
             .query_row(
                 "SELECT COUNT(*) FROM executions
@@ -102,13 +105,15 @@ impl SqliteStore {
     }
 }
 
+#[async_trait::async_trait]
 impl Store for SqliteStore {
-    fn insert(
+    async fn insert(
         &mut self,
         execution: Execution,
         events: Vec<ExecutionEvent>,
     ) -> Result<(), EngineError> {
-        let tx = self.connection.transaction().map_err(store_error)?;
+        let mut connection = self.connection.lock().map_err(lock_error)?;
+        let tx = connection.transaction().map_err(store_error)?;
         let exists: bool = tx
             .query_row(
                 "SELECT 1 FROM executions WHERE id = ?1",
@@ -129,19 +134,22 @@ impl Store for SqliteStore {
         Ok(())
     }
 
-    fn get(&self, id: &ExecutionId) -> Result<Option<Execution>, EngineError> {
-        load_execution(&self.connection, id)
+    async fn get(&self, id: &ExecutionId) -> Result<Option<Execution>, EngineError> {
+        let connection = self.connection.lock().map_err(lock_error)?;
+        load_execution(&connection, id)
     }
 
-    fn update<F, T>(
+    async fn update<F, T>(
         &mut self,
         id: &ExecutionId,
         update: F,
     ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
     where
-        F: FnOnce(&mut Execution) -> Result<(T, Vec<ExecutionEvent>), EngineError>,
+        F: FnOnce(&mut Execution) -> Result<(T, Vec<ExecutionEvent>), EngineError> + Send,
+        T: Send,
     {
-        let tx = self.connection.transaction().map_err(store_error)?;
+        let mut connection = self.connection.lock().map_err(lock_error)?;
+        let tx = connection.transaction().map_err(store_error)?;
         let mut execution =
             load_execution(&tx, id)?.ok_or_else(|| EngineError::NotFound(id.to_string()))?;
         let (result, events) = update(&mut execution)?;
@@ -150,8 +158,9 @@ impl Store for SqliteStore {
         Ok((result, events))
     }
 
-    fn find_by_idempotency(&self, key: &str) -> Result<Option<ExecutionId>, EngineError> {
-        self.connection
+    async fn find_by_idempotency(&self, key: &str) -> Result<Option<ExecutionId>, EngineError> {
+        let connection = self.connection.lock().map_err(lock_error)?;
+        connection
             .query_row(
                 "SELECT execution_id FROM idempotency_keys WHERE key = ?1",
                 params![key],
@@ -162,9 +171,9 @@ impl Store for SqliteStore {
             .map(|value| value.map(ExecutionId::from))
     }
 
-    fn list(&self) -> Result<Vec<Execution>, EngineError> {
-        let mut statement = self
-            .connection
+    async fn list(&self) -> Result<Vec<Execution>, EngineError> {
+        let connection = self.connection.lock().map_err(lock_error)?;
+        let mut statement = connection
             .prepare("SELECT state_json FROM executions ORDER BY created_at ASC, id ASC")
             .map_err(store_error)?;
         let rows = statement
@@ -178,13 +187,14 @@ impl Store for SqliteStore {
         Ok(executions)
     }
 
-    fn claim_next(
+    async fn claim_next(
         &mut self,
         worker: &WorkerId,
         now: Timestamp,
         lease_ms: u64,
     ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError> {
-        let tx = self.connection.transaction().map_err(store_error)?;
+        let mut connection = self.connection.lock().map_err(lock_error)?;
+        let tx = connection.transaction().map_err(store_error)?;
         let ids: Vec<String> = {
             let mut statement = tx
                 .prepare(
@@ -492,6 +502,10 @@ fn timestamp_i64(timestamp: Timestamp) -> i64 {
 
 fn store_error(error: rusqlite::Error) -> EngineError {
     EngineError::Store(error.to_string())
+}
+
+fn lock_error<T>(_error: std::sync::PoisonError<T>) -> EngineError {
+    EngineError::Store("sqlite connection lock poisoned".to_owned())
 }
 
 fn json_error(error: serde_json::Error) -> EngineError {
