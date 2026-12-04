@@ -1,21 +1,31 @@
 //! Persistence port and an in-memory implementation for tests and embedded use.
 
 use engine_contracts::{
-    EngineError, Execution, ExecutionId, ExecutionStatus, Lease, Timestamp, WorkerId,
+    EngineError, Execution, ExecutionEvent, ExecutionId, ExecutionStatus, Lease, Timestamp,
+    WorkerId,
 };
 use std::collections::BTreeMap;
 
 /// Atomic persistence port used by the engine.
 ///
-/// Implementations must make `insert`, `update`, and `claim_next` atomic. The
-/// PostgreSQL implementation uses row locks and `SKIP LOCKED`; the SQLite
-/// implementation uses a single writer.
+/// Implementations must make `insert`, `update`, and `claim_next` atomic,
+/// including the events returned for persistence. The PostgreSQL implementation
+/// uses row locks and `SKIP LOCKED`; the SQLite implementation uses a single
+/// writer transaction.
 pub trait Store {
-    fn insert(&mut self, execution: Execution) -> Result<(), EngineError>;
+    fn insert(
+        &mut self,
+        execution: Execution,
+        events: Vec<ExecutionEvent>,
+    ) -> Result<(), EngineError>;
     fn get(&self, id: &ExecutionId) -> Result<Option<Execution>, EngineError>;
-    fn update<F, T>(&mut self, id: &ExecutionId, update: F) -> Result<T, EngineError>
+    fn update<F, T>(
+        &mut self,
+        id: &ExecutionId,
+        update: F,
+    ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
     where
-        F: FnOnce(&mut Execution) -> Result<T, EngineError>;
+        F: FnOnce(&mut Execution) -> Result<(T, Vec<ExecutionEvent>), EngineError>;
     fn find_by_idempotency(&self, key: &str) -> Result<Option<ExecutionId>, EngineError>;
     fn list(&self) -> Result<Vec<Execution>, EngineError>;
     fn claim_next(
@@ -23,7 +33,7 @@ pub trait Store {
         worker: &WorkerId,
         now: Timestamp,
         lease_ms: u64,
-    ) -> Result<Option<Lease>, EngineError>;
+    ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError>;
 }
 
 /// In-memory store used by unit tests, simulation, and the CLI's ephemeral mode.
@@ -51,7 +61,11 @@ impl InMemoryStore {
 }
 
 impl Store for InMemoryStore {
-    fn insert(&mut self, execution: Execution) -> Result<(), EngineError> {
+    fn insert(
+        &mut self,
+        execution: Execution,
+        _events: Vec<ExecutionEvent>,
+    ) -> Result<(), EngineError> {
         if self.executions.contains_key(&execution.id) {
             return Err(EngineError::Conflict(format!(
                 "execution {} already exists",
@@ -73,9 +87,13 @@ impl Store for InMemoryStore {
         Ok(self.executions.get(id).cloned())
     }
 
-    fn update<F, T>(&mut self, id: &ExecutionId, update: F) -> Result<T, EngineError>
+    fn update<F, T>(
+        &mut self,
+        id: &ExecutionId,
+        update: F,
+    ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
     where
-        F: FnOnce(&mut Execution) -> Result<T, EngineError>,
+        F: FnOnce(&mut Execution) -> Result<(T, Vec<ExecutionEvent>), EngineError>,
     {
         let execution = self
             .executions
@@ -97,7 +115,7 @@ impl Store for InMemoryStore {
         worker: &WorkerId,
         now: Timestamp,
         lease_ms: u64,
-    ) -> Result<Option<Lease>, EngineError> {
+    ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError> {
         let mut candidates: Vec<ExecutionId> = self
             .executions
             .values()
@@ -121,7 +139,17 @@ impl Store for InMemoryStore {
                 continue;
             };
             match execution.lease(worker.clone(), now, lease_ms) {
-                Ok(lease) => return Ok(Some(lease)),
+                Ok(lease) => {
+                    let event = ExecutionEvent::Leased {
+                        execution_id: lease.execution_id.clone(),
+                        attempt_id: lease.attempt_id.clone(),
+                        worker_id: lease.worker_id.clone(),
+                        fencing_token: lease.fencing_token,
+                        expires_at: lease.expires_at,
+                        at: now,
+                    };
+                    return Ok(Some((lease, vec![event])));
+                }
                 Err(EngineError::InvalidTransition(_) | EngineError::Conflict(_)) => continue,
                 Err(error) => return Err(error),
             }

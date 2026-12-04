@@ -62,49 +62,46 @@ impl<S: Store> Engine<S> {
 
         let mut execution = Execution::accept(command, now)?;
         let ready_event = execution.mark_ready(now)?;
-        self.store.insert(execution.clone())?;
-        self.events.push(ExecutionEvent::Accepted {
-            execution_id: execution.id.clone(),
-            at: now,
-        });
-        self.events.push(ready_event);
+        let events = vec![
+            ExecutionEvent::Accepted {
+                execution_id: execution.id.clone(),
+                at: now,
+            },
+            ready_event,
+        ];
+        self.store.insert(execution.clone(), events.clone())?;
+        self.events.extend(events);
         Ok(execution)
     }
 
     /// Lease the next ready execution, if any.
     pub fn lease(&mut self, worker: WorkerId, lease_ms: u64) -> Result<Option<Lease>, EngineError> {
         let now = self.clock.now();
-        let lease = self.store.claim_next(&worker, now, lease_ms)?;
-        if let Some(lease) = &lease {
-            self.events.push(ExecutionEvent::Leased {
-                execution_id: lease.execution_id.clone(),
-                attempt_id: lease.attempt_id.clone(),
-                worker_id: lease.worker_id.clone(),
-                fencing_token: lease.fencing_token,
-                expires_at: lease.expires_at,
-                at: now,
-            });
-        }
-        Ok(lease)
+        let Some((lease, events)) = self.store.claim_next(&worker, now, lease_ms)? else {
+            return Ok(None);
+        };
+        self.events.extend(events);
+        Ok(Some(lease))
     }
 
     /// Extend a lease.
     pub fn heartbeat(&mut self, lease: &Lease, lease_ms: u64) -> Result<Lease, EngineError> {
         let now = self.clock.now();
-        let expires_at = self.store.update(&lease.execution_id, |execution| {
-            execution.heartbeat(lease, now, lease_ms)
+        let (expires_at, events) = self.store.update(&lease.execution_id, |execution| {
+            let expires_at = execution.heartbeat(lease, now, lease_ms)?;
+            let events = vec![ExecutionEvent::Heartbeat {
+                execution_id: lease.execution_id.clone(),
+                attempt_id: lease.attempt_id.clone(),
+                expires_at,
+                at: now,
+            }];
+            Ok((expires_at, events))
         })?;
-        let updated = Lease {
+        self.events.extend(events);
+        Ok(Lease {
             expires_at,
             ..lease.clone()
-        };
-        self.events.push(ExecutionEvent::Heartbeat {
-            execution_id: updated.execution_id.clone(),
-            attempt_id: updated.attempt_id.clone(),
-            expires_at: updated.expires_at,
-            at: now,
-        });
-        Ok(updated)
+        })
     }
 
     pub fn get(&self, id: &ExecutionId) -> Result<Execution, EngineError> {
@@ -136,63 +133,73 @@ impl<S: Store> Engine<S> {
     ) -> Result<StepRecord, EngineError> {
         let now = self.clock.now();
         let key_for_event = key.clone();
-        let outcome = self.store.update(&lease.execution_id, |execution| {
-            execution.commit_step(lease, key, kind, input, output, now)
-        })?;
-        match outcome {
-            StepCommitOutcome::Committed(record) => {
-                self.events.push(ExecutionEvent::StepCommitted {
+        let (outcome, events) = self.store.update(&lease.execution_id, |execution| {
+            let outcome = execution.commit_step(lease, key, kind, input, output, now)?;
+            let events = match &outcome {
+                StepCommitOutcome::Committed(_) => vec![ExecutionEvent::StepCommitted {
                     execution_id: lease.execution_id.clone(),
                     step_key: key_for_event,
                     attempt_id: lease.attempt_id.clone(),
                     at: now,
-                });
+                }],
+                StepCommitOutcome::AlreadyCommitted(_) => Vec::new(),
+            };
+            Ok((outcome, events))
+        })?;
+        self.events.extend(events);
+        match outcome {
+            StepCommitOutcome::Committed(record) | StepCommitOutcome::AlreadyCommitted(record) => {
                 Ok(record)
             }
-            StepCommitOutcome::AlreadyCommitted(record) => Ok(record),
         }
     }
 
     pub fn complete(&mut self, lease: &Lease, output: JsonValue) -> Result<Execution, EngineError> {
         let now = self.clock.now();
-        self.store.update(&lease.execution_id, |execution| {
-            execution.complete(lease, output, now)
+        let (_, events) = self.store.update(&lease.execution_id, |execution| {
+            execution.complete(lease, output, now)?;
+            Ok((
+                (),
+                vec![ExecutionEvent::Completed {
+                    execution_id: lease.execution_id.clone(),
+                    at: now,
+                }],
+            ))
         })?;
-        self.events.push(ExecutionEvent::Completed {
-            execution_id: lease.execution_id.clone(),
-            at: now,
-        });
+        self.events.extend(events);
         self.get(&lease.execution_id)
     }
 
     pub fn fail(&mut self, lease: &Lease, error: ExecutionError) -> Result<Execution, EngineError> {
         let now = self.clock.now();
         let error_for_event = error.clone();
-        let outcome = self.store.update(&lease.execution_id, |execution| {
-            execution.fail(lease, error.clone(), now)
-        })?;
-        match outcome {
-            FailureOutcome::RetryScheduled {
-                next_attempt_at,
-                attempt_number,
-            } => {
-                self.events.push(ExecutionEvent::RetryScheduled {
-                    execution_id: lease.execution_id.clone(),
-                    attempt_number,
+        let (outcome, events) = self.store.update(&lease.execution_id, |execution| {
+            let outcome = execution.fail(lease, error.clone(), now)?;
+            let events = match &outcome {
+                FailureOutcome::RetryScheduled {
                     next_attempt_at,
-                    error: error_for_event,
-                    at: now,
-                });
-            }
-            FailureOutcome::Failed => {
-                self.events.push(ExecutionEvent::Failed {
+                    attempt_number,
+                } => vec![ExecutionEvent::RetryScheduled {
                     execution_id: lease.execution_id.clone(),
-                    error: error_for_event,
+                    attempt_number: *attempt_number,
+                    next_attempt_at: *next_attempt_at,
+                    error: error_for_event.clone(),
                     at: now,
-                });
+                }],
+                FailureOutcome::Failed => vec![ExecutionEvent::Failed {
+                    execution_id: lease.execution_id.clone(),
+                    error: error_for_event.clone(),
+                    at: now,
+                }],
+            };
+            Ok((outcome, events))
+        })?;
+        self.events.extend(events);
+        match outcome {
+            FailureOutcome::RetryScheduled { .. } | FailureOutcome::Failed => {
+                self.get(&lease.execution_id)
             }
         }
-        self.get(&lease.execution_id)
     }
 
     pub fn suspend(
@@ -203,33 +210,33 @@ impl<S: Store> Engine<S> {
     ) -> Result<SuspendOutcome, EngineError> {
         let now = self.clock.now();
         let op_id_for_event = op_id.clone();
-        let outcome = self.store.update(&lease.execution_id, |execution| {
-            execution.suspend(lease, op_id, kind, now)
-        })?;
-        match &outcome {
-            SuspendOutcome::Waiting(wait) => {
-                self.events.push(ExecutionEvent::WaitSuspended {
-                    execution_id: lease.execution_id.clone(),
-                    wait_id: wait.id.clone(),
-                    op_id: op_id_for_event,
-                    at: now,
-                });
-            }
-            SuspendOutcome::Resolved { wait, step } => {
-                self.events.push(ExecutionEvent::WaitSuspended {
+        let (outcome, events) = self.store.update(&lease.execution_id, |execution| {
+            let outcome = execution.suspend(lease, op_id, kind, now)?;
+            let events = match &outcome {
+                SuspendOutcome::Waiting(wait) => vec![ExecutionEvent::WaitSuspended {
                     execution_id: lease.execution_id.clone(),
                     wait_id: wait.id.clone(),
                     op_id: op_id_for_event.clone(),
                     at: now,
-                });
-                self.events.push(ExecutionEvent::WaitResolved {
-                    execution_id: lease.execution_id.clone(),
-                    wait_id: wait.id.clone(),
-                    op_id: step.key.clone(),
-                    at: now,
-                });
-            }
-        }
+                }],
+                SuspendOutcome::Resolved { wait, step } => vec![
+                    ExecutionEvent::WaitSuspended {
+                        execution_id: lease.execution_id.clone(),
+                        wait_id: wait.id.clone(),
+                        op_id: op_id_for_event.clone(),
+                        at: now,
+                    },
+                    ExecutionEvent::WaitResolved {
+                        execution_id: lease.execution_id.clone(),
+                        wait_id: wait.id.clone(),
+                        op_id: step.key.clone(),
+                        at: now,
+                    },
+                ],
+            };
+            Ok((outcome, events))
+        })?;
+        self.events.extend(events);
         Ok(outcome)
     }
 
@@ -240,15 +247,17 @@ impl<S: Store> Engine<S> {
         resolution: WaitResolution,
     ) -> Result<Execution, EngineError> {
         let now = self.clock.now();
-        let step = self.store.update(id, |execution| {
-            execution.resolve_wait(wait_id, resolution.clone(), now)
+        let (_, events) = self.store.update(id, |execution| {
+            let step = execution.resolve_wait(wait_id, resolution.clone(), now)?;
+            let events = vec![ExecutionEvent::WaitResolved {
+                execution_id: id.clone(),
+                wait_id: wait_id.clone(),
+                op_id: step.key.clone(),
+                at: now,
+            }];
+            Ok((step, events))
         })?;
-        self.events.push(ExecutionEvent::WaitResolved {
-            execution_id: id.clone(),
-            wait_id: wait_id.clone(),
-            op_id: step.key,
-            at: now,
-        });
+        self.events.extend(events);
         self.get(id)
     }
 
@@ -261,27 +270,27 @@ impl<S: Store> Engine<S> {
         let now = self.clock.now();
         let name = name.into();
         let name_for_event = name.clone();
-        let outcome = self.store.update(id, |execution| {
-            execution.signal(name.clone(), payload.clone(), now)
+        let (outcome, events) = self.store.update(id, |execution| {
+            let outcome = execution.signal(name.clone(), payload.clone(), now)?;
+            let events = match &outcome {
+                SignalOutcome::Resolved(step) => vec![ExecutionEvent::SignalDelivered {
+                    execution_id: id.clone(),
+                    name: name_for_event.clone(),
+                    op_id: step.key.clone(),
+                    at: now,
+                }],
+                SignalOutcome::Queued => vec![ExecutionEvent::SignalQueued {
+                    execution_id: id.clone(),
+                    name: name_for_event.clone(),
+                    at: now,
+                }],
+            };
+            Ok((outcome, events))
         })?;
+        self.events.extend(events);
         match outcome {
-            SignalOutcome::Resolved(step) => {
-                self.events.push(ExecutionEvent::SignalDelivered {
-                    execution_id: id.clone(),
-                    name: name_for_event,
-                    op_id: step.key,
-                    at: now,
-                });
-            }
-            SignalOutcome::Queued => {
-                self.events.push(ExecutionEvent::SignalQueued {
-                    execution_id: id.clone(),
-                    name: name_for_event,
-                    at: now,
-                });
-            }
+            SignalOutcome::Resolved(_) | SignalOutcome::Queued => self.get(id),
         }
-        self.get(id)
     }
 
     pub fn cancel(
@@ -291,33 +300,51 @@ impl<S: Store> Engine<S> {
     ) -> Result<Execution, EngineError> {
         let now = self.clock.now();
         let reason = reason.into();
-        self.store
-            .update(id, |execution| execution.cancel(reason.clone(), now))?;
-        self.events.push(ExecutionEvent::Cancelled {
-            execution_id: id.clone(),
-            reason,
-            at: now,
-        });
+        let reason_for_event = reason.clone();
+        let (_, events) = self.store.update(id, |execution| {
+            execution.cancel(reason.clone(), now)?;
+            Ok((
+                (),
+                vec![ExecutionEvent::Cancelled {
+                    execution_id: id.clone(),
+                    reason: reason_for_event.clone(),
+                    at: now,
+                }],
+            ))
+        })?;
+        self.events.extend(events);
         self.get(id)
     }
 
     pub fn pause(&mut self, id: &ExecutionId) -> Result<Execution, EngineError> {
         let now = self.clock.now();
-        self.store.update(id, |execution| execution.pause(now))?;
-        self.events.push(ExecutionEvent::Paused {
-            execution_id: id.clone(),
-            at: now,
-        });
+        let (_, events) = self.store.update(id, |execution| {
+            execution.pause(now)?;
+            Ok((
+                (),
+                vec![ExecutionEvent::Paused {
+                    execution_id: id.clone(),
+                    at: now,
+                }],
+            ))
+        })?;
+        self.events.extend(events);
         self.get(id)
     }
 
     pub fn resume(&mut self, id: &ExecutionId) -> Result<Execution, EngineError> {
         let now = self.clock.now();
-        self.store.update(id, |execution| execution.resume(now))?;
-        self.events.push(ExecutionEvent::Resumed {
-            execution_id: id.clone(),
-            at: now,
-        });
+        let (_, events) = self.store.update(id, |execution| {
+            execution.resume(now)?;
+            Ok((
+                (),
+                vec![ExecutionEvent::Resumed {
+                    execution_id: id.clone(),
+                    at: now,
+                }],
+            ))
+        })?;
+        self.events.extend(events);
         self.get(id)
     }
 
@@ -330,9 +357,10 @@ impl<S: Store> Engine<S> {
             if execution.is_terminal() {
                 continue;
             }
-            let events = self
-                .store
-                .update(&execution.id, |current| current.tick(now))?;
+            let (events, _) = self.store.update(&execution.id, |current| {
+                let events = current.tick(now)?;
+                Ok((events.clone(), events))
+            })?;
             emitted.extend(events);
         }
         self.events.extend(emitted.iter().cloned());
