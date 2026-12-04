@@ -7,6 +7,7 @@
 
 use engine_contracts::{
     EngineError, Execution, ExecutionEvent, ExecutionId, Lease, Timestamp, WorkerId,
+    WorkloadContract,
 };
 use engine_core::Store;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -239,6 +240,39 @@ impl Store for SqliteStore {
         tx.commit().map_err(store_error)?;
         Ok(None)
     }
+
+    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
+        let connection = self.connection.lock().map_err(lock_error)?;
+        let contract_json = serde_json::to_string(&contract).map_err(json_error)?;
+        connection
+            .execute(
+                "INSERT INTO workload_contracts (workload, version, contract_json)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(workload, version) DO UPDATE SET
+                    contract_json = excluded.contract_json",
+                params![contract.workload, contract.version, contract_json],
+            )
+            .map_err(store_error)?;
+        Ok(())
+    }
+
+    async fn get_contract(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Option<WorkloadContract>, EngineError> {
+        let connection = self.connection.lock().map_err(lock_error)?;
+        connection
+            .query_row(
+                "SELECT contract_json FROM workload_contracts WHERE workload = ?1 AND version = ?2",
+                params![workload, version],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(store_error)?
+            .map(|json| serde_json::from_str(&json).map_err(json_error))
+            .transpose()
+    }
 }
 
 fn migrate(connection: &Connection) -> Result<(), EngineError> {
@@ -298,6 +332,12 @@ fn migrate(connection: &Connection) -> Result<(), EngineError> {
             CREATE TABLE IF NOT EXISTS idempotency_keys (
                 key TEXT PRIMARY KEY,
                 execution_id TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS workload_contracts (
+                workload TEXT NOT NULL,
+                version TEXT NOT NULL,
+                contract_json TEXT NOT NULL,
+                PRIMARY KEY (workload, version)
             );
             ",
         )
@@ -492,7 +532,8 @@ fn event_at(event: &ExecutionEvent) -> Timestamp {
         | ExecutionEvent::Failed { at, .. }
         | ExecutionEvent::Cancelled { at, .. }
         | ExecutionEvent::Paused { at, .. }
-        | ExecutionEvent::Resumed { at, .. } => *at,
+        | ExecutionEvent::Resumed { at, .. }
+        | ExecutionEvent::VersionReassigned { at, .. } => *at,
     }
 }
 

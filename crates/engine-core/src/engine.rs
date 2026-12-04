@@ -3,9 +3,10 @@
 use crate::clock::Clock;
 use crate::store::Store;
 use engine_contracts::{
-    EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId, FailureOutcome, JsonValue,
-    Lease, SignalOutcome, StepCommitOutcome, StepKey, StepKind, StepRecord, SubmitExecution,
-    SuspendOutcome, WaitId, WaitKind, WaitResolution, WorkerId,
+    DeployImpact, EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId,
+    FailureOutcome, ImpactExecution, JsonValue, Lease, SignalOutcome, StepCommitOutcome, StepKey,
+    StepKind, StepRecord, SubmitExecution, SuspendOutcome, WaitId, WaitKind, WaitResolution,
+    WorkerId, WorkloadContract,
 };
 
 /// Command and query facade used by the CLI, server, and embedded hosts.
@@ -390,6 +391,115 @@ impl<S: Store> Engine<S> {
             .await?;
         self.events.extend(events);
         self.get(id).await
+    }
+
+    /// Register a workload version's step contract.
+    pub async fn register_contract(
+        &mut self,
+        contract: WorkloadContract,
+    ) -> Result<(), EngineError> {
+        self.store.put_contract(contract).await
+    }
+
+    /// Read a workload version's step contract.
+    pub async fn get_contract(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Option<WorkloadContract>, EngineError> {
+        self.store.get_contract(workload, version).await
+    }
+
+    /// Re-pin a paused execution to a new workload version before resuming it.
+    pub async fn reassign_version(
+        &mut self,
+        id: &ExecutionId,
+        version: impl Into<String>,
+    ) -> Result<Execution, EngineError> {
+        let now = self.clock.now();
+        let version = version.into();
+        let (_, events) = self
+            .store
+            .update(id, |execution| {
+                if !execution.paused {
+                    return Err(EngineError::Conflict(
+                        "pause the execution before reassigning its version".into(),
+                    ));
+                }
+                let from_version = execution.workload.version.clone();
+                if from_version == version {
+                    return Ok(((), Vec::new()));
+                }
+                execution.workload.version = version.clone();
+                execution.updated_at = now;
+                Ok((
+                    (),
+                    vec![ExecutionEvent::VersionReassigned {
+                        execution_id: execution.id.clone(),
+                        from_version,
+                        to_version: version.clone(),
+                        at: now,
+                    }],
+                ))
+            })
+            .await?;
+        self.events.extend(events);
+        self.get(id).await
+    }
+
+    /// Structural shadow replay: which live runs would break on a target version.
+    pub async fn deploy_impact(
+        &self,
+        workload: &str,
+        from_version: &str,
+        to_version: &str,
+    ) -> Result<DeployImpact, EngineError> {
+        let target = self.store.get_contract(workload, to_version).await?;
+        let executions = self.store.list().await?;
+        let mut breaking = Vec::new();
+        let mut safe = Vec::new();
+        for execution in executions {
+            if execution.is_terminal()
+                || execution.workload.name != workload
+                || execution.workload.version != from_version
+            {
+                continue;
+            }
+            let mut missing_steps = Vec::new();
+            let mut changed_steps = Vec::new();
+            for step in execution.steps.values() {
+                match target
+                    .as_ref()
+                    .and_then(|contract| contract.steps.iter().find(|item| item.key == step.key))
+                {
+                    None => missing_steps.push(step.key.clone()),
+                    Some(contract) if contract.kind != step.kind => {
+                        changed_steps.push(step.key.clone());
+                    }
+                    Some(_) => {}
+                }
+            }
+            let impact = ImpactExecution {
+                execution_id: execution.id,
+                status: execution.status,
+                committed_steps: execution.steps.len(),
+                missing_steps,
+                changed_steps,
+            };
+            if impact.is_breaking() {
+                breaking.push(impact);
+            } else {
+                safe.push(impact);
+            }
+        }
+        Ok(DeployImpact {
+            workload: workload.to_owned(),
+            from_version: from_version.to_owned(),
+            to_version: to_version.to_owned(),
+            target_contract_found: target.is_some(),
+            breaking,
+            safe,
+        })
     }
 
     /// Advance every execution: timers, retries, and expired leases.
