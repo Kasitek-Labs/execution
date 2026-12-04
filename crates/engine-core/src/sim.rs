@@ -40,11 +40,11 @@ impl Sim {
         }
     }
 
-    pub fn submit(&mut self, id: &str, workload: &str, input: JsonValue) -> Execution {
-        self.submit_with_key(id, workload, input, None)
+    pub async fn submit(&mut self, id: &str, workload: &str, input: JsonValue) -> Execution {
+        self.submit_with_key(id, workload, input, None).await
     }
 
-    pub fn submit_with_key(
+    pub async fn submit_with_key(
         &mut self,
         id: &str,
         workload: &str,
@@ -59,23 +59,26 @@ impl Sim {
                 idempotency_key: idempotency_key.map(str::to_owned),
                 retry_policy: RetryPolicy::default(),
             })
+            .await
             .expect("submit")
     }
 
-    pub fn lease(&mut self) -> Lease {
+    pub async fn lease(&mut self) -> Lease {
         self.engine
             .lease(self.worker.clone(), DEFAULT_LEASE_MS)
+            .await
             .expect("lease")
             .expect("ready execution")
     }
 
-    pub fn try_lease(&mut self) -> Option<Lease> {
+    pub async fn try_lease(&mut self) -> Option<Lease> {
         self.engine
             .lease(self.worker.clone(), DEFAULT_LEASE_MS)
+            .await
             .expect("lease")
     }
 
-    pub fn commit(&mut self, lease: &Lease, key: &str, output: JsonValue) -> StepRecord {
+    pub async fn commit(&mut self, lease: &Lease, key: &str, output: JsonValue) -> StepRecord {
         self.engine
             .commit_step(
                 lease,
@@ -84,24 +87,26 @@ impl Sim {
                 json!({ "key": key }),
                 output,
             )
+            .await
             .expect("commit step")
     }
 
-    pub fn complete(&mut self, lease: &Lease, output: JsonValue) -> Execution {
-        self.engine.complete(lease, output).expect("complete")
+    pub async fn complete(&mut self, lease: &Lease, output: JsonValue) -> Execution {
+        self.engine.complete(lease, output).await.expect("complete")
     }
 
-    pub fn fail(&mut self, lease: &Lease, error: ExecutionError) -> Execution {
-        self.engine.fail(lease, error).expect("fail")
+    pub async fn fail(&mut self, lease: &Lease, error: ExecutionError) -> Execution {
+        self.engine.fail(lease, error).await.expect("fail")
     }
 
-    pub fn suspend(&mut self, lease: &Lease, key: &str, kind: WaitKind) -> SuspendOutcome {
+    pub async fn suspend(&mut self, lease: &Lease, key: &str, kind: WaitKind) -> SuspendOutcome {
         self.engine
             .suspend(lease, StepKey::from(key), kind)
+            .await
             .expect("suspend")
     }
 
-    pub fn resolve(
+    pub async fn resolve(
         &mut self,
         id: &ExecutionId,
         wait_id: &WaitId,
@@ -109,39 +114,44 @@ impl Sim {
     ) -> Execution {
         self.engine
             .resolve_wait(id, wait_id, resolution)
+            .await
             .expect("resolve wait")
     }
 
-    pub fn signal(&mut self, id: &ExecutionId, name: &str, payload: JsonValue) -> Execution {
-        self.engine.signal(id, name, payload).expect("signal")
+    pub async fn signal(&mut self, id: &ExecutionId, name: &str, payload: JsonValue) -> Execution {
+        self.engine.signal(id, name, payload).await.expect("signal")
     }
 
-    pub fn cancel(&mut self, id: &ExecutionId) -> Execution {
-        self.engine.cancel(id, "cancelled by test").expect("cancel")
+    pub async fn cancel(&mut self, id: &ExecutionId) -> Execution {
+        self.engine
+            .cancel(id, "cancelled by test")
+            .await
+            .expect("cancel")
     }
 
-    pub fn tick(&mut self) -> Vec<ExecutionEvent> {
-        self.engine.tick().expect("tick")
+    pub async fn tick(&mut self) -> Vec<ExecutionEvent> {
+        self.engine.tick().await.expect("tick")
     }
 
-    pub fn events(&mut self) -> Vec<ExecutionEvent> {
+    pub async fn events(&mut self) -> Vec<ExecutionEvent> {
         self.engine.take_events()
     }
 
-    pub fn get(&self, id: &ExecutionId) -> Execution {
-        self.engine.get(id).expect("execution")
+    pub async fn get(&self, id: &ExecutionId) -> Execution {
+        self.engine.get(id).await.expect("execution")
     }
 
-    pub fn get_step(&self, id: &ExecutionId, key: &str) -> Option<StepRecord> {
+    pub async fn get_step(&self, id: &ExecutionId, key: &str) -> Option<StepRecord> {
         self.engine
             .get_step(id, &StepKey::from(key))
+            .await
             .expect("get step")
     }
 
     /// Advance past the lease and let the engine expire the attempt.
-    pub fn crash_worker(&mut self) {
+    pub async fn crash_worker(&mut self) {
         self.clock.advance(DEFAULT_LEASE_MS + 1);
-        self.tick();
+        self.tick().await;
     }
 
     pub fn now(&self) -> Timestamp {

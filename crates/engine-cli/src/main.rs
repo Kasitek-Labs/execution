@@ -149,45 +149,56 @@ struct FailArgs {
     retryable: bool,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let store = SqliteStore::open(&cli.db)?;
     let mut engine = Engine::new(store, Box::new(SystemClock));
 
     let value: JsonValue = match cli.command {
         Command::Submit(args) => {
-            let execution = engine.submit(SubmitExecution {
-                execution_id: ExecutionId::from(args.id.as_str()),
-                workload: WorkloadRef::new(args.workload, args.version)?,
-                input: json_arg(&args.input)?,
-                idempotency_key: args.idempotency_key,
-                retry_policy: RetryPolicy {
-                    max_attempts: args.max_attempts,
-                    ..RetryPolicy::default()
-                },
-            })?;
+            let execution = engine
+                .submit(SubmitExecution {
+                    execution_id: ExecutionId::from(args.id.as_str()),
+                    workload: WorkloadRef::new(args.workload, args.version)?,
+                    input: json_arg(&args.input)?,
+                    idempotency_key: args.idempotency_key,
+                    retry_policy: RetryPolicy {
+                        max_attempts: args.max_attempts,
+                        ..RetryPolicy::default()
+                    },
+                })
+                .await?;
             serde_json::to_value(execution)?
         }
         Command::Lease(args) => {
-            let lease = engine.lease(WorkerId::from(args.worker), args.lease_ms)?;
+            let lease = engine
+                .lease(WorkerId::from(args.worker), args.lease_ms)
+                .await?;
             serde_json::to_value(lease)?
         }
         Command::Heartbeat(args) => {
-            let lease = engine.heartbeat(&args.lease.to_lease(), args.lease_ms)?;
+            let lease = engine
+                .heartbeat(&args.lease.to_lease(), args.lease_ms)
+                .await?;
             serde_json::to_value(lease)?
         }
         Command::Commit(args) => {
-            let record = engine.commit_step(
-                &args.lease.to_lease(),
-                StepKey::from(args.step),
-                StepKind::from(args.kind),
-                json_arg(&args.input)?,
-                json_arg(&args.output)?,
-            )?;
+            let record = engine
+                .commit_step(
+                    &args.lease.to_lease(),
+                    StepKey::from(args.step),
+                    StepKind::from(args.kind),
+                    json_arg(&args.input)?,
+                    json_arg(&args.output)?,
+                )
+                .await?;
             serde_json::to_value(record)?
         }
         Command::Complete(args) => {
-            let execution = engine.complete(&args.lease.to_lease(), json_arg(&args.output)?)?;
+            let execution = engine
+                .complete(&args.lease.to_lease(), json_arg(&args.output)?)
+                .await?;
             serde_json::to_value(execution)?
         }
         Command::Fail(args) => {
@@ -196,37 +207,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 ExecutionError::terminal(args.code, args.message)
             };
-            let execution = engine.fail(&args.lease.to_lease(), error)?;
+            let execution = engine.fail(&args.lease.to_lease(), error).await?;
             serde_json::to_value(execution)?
         }
         Command::Status { id } => {
-            let execution = engine.get(&ExecutionId::from(id.as_str()))?;
+            let execution = engine.get(&ExecutionId::from(id.as_str())).await?;
             serde_json::to_value(execution)?
         }
         Command::Events { id } => {
             let events = engine.store().events(&ExecutionId::from(id.as_str()))?;
             serde_json::to_value(events)?
         }
-        Command::List => serde_json::to_value(engine.list()?)?,
+        Command::List => serde_json::to_value(engine.list().await?)?,
         Command::Signal { id, name, payload } => {
-            let execution =
-                engine.signal(&ExecutionId::from(id.as_str()), name, json_arg(&payload)?)?;
+            let execution = engine
+                .signal(&ExecutionId::from(id.as_str()), name, json_arg(&payload)?)
+                .await?;
             serde_json::to_value(execution)?
         }
         Command::Cancel { id, reason } => {
-            let execution = engine.cancel(&ExecutionId::from(id.as_str()), reason)?;
+            let execution = engine
+                .cancel(&ExecutionId::from(id.as_str()), reason)
+                .await?;
             serde_json::to_value(execution)?
         }
         Command::Pause { id } => {
-            let execution = engine.pause(&ExecutionId::from(id.as_str()))?;
+            let execution = engine.pause(&ExecutionId::from(id.as_str())).await?;
             serde_json::to_value(execution)?
         }
         Command::Resume { id } => {
-            let execution = engine.resume(&ExecutionId::from(id.as_str()))?;
+            let execution = engine.resume(&ExecutionId::from(id.as_str())).await?;
             serde_json::to_value(execution)?
         }
         Command::Tick => {
-            let events = engine.tick()?;
+            let events = engine.tick().await?;
             serde_json::to_value(events)?
         }
         Command::Purge { before } => {

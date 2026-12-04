@@ -15,6 +15,8 @@ path = "src/main.rs"
 engine-contracts = { path = "../engine-contracts" }
 engine-core = { path = "../engine-core" }
 engine-store-sqlite = { path = "../engine-store-sqlite" }
+engine-store-postgres = { path = "../engine-store-postgres" }
+async-trait.workspace = true
 axum = "0.7"
 tokio = { version = "1", features = ["full"] }
 futures-util = "0.3"
