@@ -4,11 +4,16 @@
 
 Use short numbered architecture decision records (ADRs). Status: proposed, accepted, superseded or rejected. A diagram does not constitute acceptance of a design decision.
 
-## ADR template
+## Accepted
+
+- [0001: Worker-driven step journal](0001-worker-driven-step-journal.md)
+- [0002: Storage and deployment model](0002-storage-and-deployment.md)
+- [0003: Worker protocol, leases, and fencing](0003-worker-protocol-leases-fencing.md)
+
+## Template
+
 - Context: problem and constraints.
 - Options: alternatives and relevant evidence.
 - Decision: chosen option and status.
 - Consequences: benefits, costs, risks and migration implications.
 - Verification: tests, benchmark links and review criteria.
-
-[Documentation index](../README.md)
