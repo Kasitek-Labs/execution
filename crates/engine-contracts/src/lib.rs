@@ -9,6 +9,7 @@ pub mod events;
 pub mod execution;
 pub mod ids;
 pub mod time;
+pub mod workload;
 
 pub use errors::EngineError;
 pub use events::ExecutionEvent;
@@ -19,3 +20,4 @@ pub use execution::{
 };
 pub use ids::{AttemptId, ExecutionId, StepKey, WaitId, WorkerId};
 pub use time::Timestamp;
+pub use workload::{DeployImpact, ImpactExecution, StepContract, WorkloadContract};

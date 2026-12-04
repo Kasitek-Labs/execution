@@ -4,7 +4,7 @@
 //! explicit `x-tenant-id` header. Executions, worker leases, and events all go
 //! through the same engine instance and SQLite store.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -12,8 +12,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use engine_contracts::{
-    EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue, Lease, StepKey,
-    StepKind, SubmitExecution, WaitId, WaitKind, WaitResolution, WorkerId,
+    DeployImpact, EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue,
+    Lease, StepContract, StepKey, StepKind, SubmitExecution, WaitId, WaitKind, WaitResolution,
+    WorkerId, WorkloadContract,
 };
 use engine_core::{Engine, Store};
 use engine_store_postgres::PgStore;
@@ -102,6 +103,24 @@ impl Store for ServerStore {
             Self::Postgres(store) => store.claim_next(worker, now, lease_ms).await,
         }
     }
+
+    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
+        match self {
+            Self::Sqlite(store) => store.put_contract(contract).await,
+            Self::Postgres(store) => store.put_contract(contract).await,
+        }
+    }
+
+    async fn get_contract(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Option<WorkloadContract>, EngineError> {
+        match self {
+            Self::Sqlite(store) => store.get_contract(workload, version).await,
+            Self::Postgres(store) => store.get_contract(workload, version).await,
+        }
+    }
 }
 
 /// Server configuration.
@@ -161,6 +180,12 @@ pub fn app(state: AppState) -> Router {
             "/v1/executions/:id/waits/:wait_id/resolve",
             post(resolve_wait),
         )
+        .route("/v1/executions/:id/reassign", post(reassign_version))
+        .route(
+            "/v1/workloads/:name/versions/:version/contract",
+            post(register_contract).get(get_contract),
+        )
+        .route("/v1/workloads/:name/impact", get(impact))
         .route("/v1/worker/lease", post(worker_lease))
         .route("/v1/worker/heartbeat", post(worker_heartbeat))
         .route("/v1/worker/steps", post(worker_commit))
@@ -367,6 +392,62 @@ async fn resolve_wait(
                 resolution,
             )
             .await?,
+    ))
+}
+
+async fn reassign_version(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<ReassignRequest>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(
+        engine
+            .reassign_version(&ExecutionId::from(id.as_str()), request.version)
+            .await?,
+    ))
+}
+
+async fn register_contract(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((name, version)): Path<(String, String)>,
+    Json(request): Json<ContractRequest>,
+) -> Result<Json<WorkloadContract>, ApiError> {
+    authorize(&state, &headers)?;
+    let contract = WorkloadContract {
+        workload: name,
+        version,
+        compatible_with: request.compatible_with,
+        steps: request.steps,
+    };
+    let mut engine = state.engine.lock().await;
+    engine.register_contract(contract.clone()).await?;
+    Ok(Json(contract))
+}
+
+async fn get_contract(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((name, version)): Path<(String, String)>,
+) -> Result<Json<Option<WorkloadContract>>, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = state.engine.lock().await;
+    Ok(Json(engine.get_contract(&name, &version).await?))
+}
+
+async fn impact(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(query): Query<ImpactQuery>,
+) -> Result<Json<DeployImpact>, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = state.engine.lock().await;
+    Ok(Json(
+        engine.deploy_impact(&name, &query.from, &query.to).await?,
     ))
 }
 
@@ -620,4 +701,22 @@ struct SuspendRequest {
     lease: Lease,
     op_id: StepKey,
     wait: WaitKind,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReassignRequest {
+    version: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ContractRequest {
+    #[serde(default)]
+    compatible_with: Vec<String>,
+    steps: Vec<StepContract>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ImpactQuery {
+    from: String,
+    to: String,
 }

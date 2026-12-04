@@ -7,6 +7,7 @@
 use async_trait::async_trait;
 use engine_contracts::{
     EngineError, Execution, ExecutionEvent, ExecutionId, Lease, Timestamp, WorkerId,
+    WorkloadContract,
 };
 use engine_core::Store;
 use sqlx::postgres::{PgPool, PgPoolOptions, Postgres};
@@ -67,6 +68,12 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
     key TEXT PRIMARY KEY,
     execution_id TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS workload_contracts (
+    workload TEXT NOT NULL,
+    version TEXT NOT NULL,
+    contract_json TEXT NOT NULL,
+    PRIMARY KEY (workload, version)
+);
 "#;
 
 /// A PostgreSQL-backed store.
@@ -116,8 +123,8 @@ impl PgStore {
     /// Clear all engine tables. Test and local-development only.
     pub async fn reset(&self) -> Result<(), EngineError> {
         sqlx::raw_sql(
-            "TRUNCATE TABLE executions, steps, attempts, waits, signals, events, idempotency_keys
-             RESTART IDENTITY",
+            "TRUNCATE TABLE executions, steps, attempts, waits, signals, events, idempotency_keys,
+             workload_contracts RESTART IDENTITY",
         )
         .execute(&self.pool)
         .await
@@ -308,6 +315,41 @@ impl Store for PgStore {
         }
         tx.commit().await.map_err(sql_error)?;
         Ok(None)
+    }
+
+    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
+        let contract_json = serde_json::to_string(&contract).map_err(json_error)?;
+        sqlx::query(
+            "INSERT INTO workload_contracts (workload, version, contract_json)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (workload, version) DO UPDATE SET
+                contract_json = EXCLUDED.contract_json",
+        )
+        .bind(&contract.workload)
+        .bind(&contract.version)
+        .bind(contract_json)
+        .execute(&self.pool)
+        .await
+        .map_err(sql_error)?;
+        Ok(())
+    }
+
+    async fn get_contract(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Option<WorkloadContract>, EngineError> {
+        let contract_json: Option<String> = sqlx::query_scalar(
+            "SELECT contract_json FROM workload_contracts WHERE workload = $1 AND version = $2",
+        )
+        .bind(workload)
+        .bind(version)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(sql_error)?;
+        contract_json
+            .map(|json| serde_json::from_str(&json).map_err(json_error))
+            .transpose()
     }
 }
 
@@ -501,7 +543,8 @@ fn event_at(event: &ExecutionEvent) -> Timestamp {
         | ExecutionEvent::Failed { at, .. }
         | ExecutionEvent::Cancelled { at, .. }
         | ExecutionEvent::Paused { at, .. }
-        | ExecutionEvent::Resumed { at, .. } => *at,
+        | ExecutionEvent::Resumed { at, .. }
+        | ExecutionEvent::VersionReassigned { at, .. } => *at,
     }
 }
 

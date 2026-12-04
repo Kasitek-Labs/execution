@@ -44,6 +44,16 @@
     "/v1/executions/{id}/waits/{wait_id}/resolve": {
       "post": { "summary": "Resolve a wait", "responses": { "200": { "description": "Execution" } } }
     },
+    "/v1/executions/{id}/reassign": {
+      "post": { "summary": "Pin a paused execution to a workload version", "responses": { "200": { "description": "Execution" } } }
+    },
+    "/v1/workloads/{name}/versions/{version}/contract": {
+      "post": { "summary": "Register a workload step contract", "responses": { "200": { "description": "Contract" } } },
+      "get": { "summary": "Read a workload step contract", "responses": { "200": { "description": "Contract or null" } } }
+    },
+    "/v1/workloads/{name}/impact": {
+      "get": { "summary": "Structural shadow replay against a target version", "responses": { "200": { "description": "Deploy impact" } } }
+    },
     "/v1/worker/lease": {
       "post": { "summary": "Lease the next execution", "responses": { "200": { "description": "Lease or null" } } }
     },
