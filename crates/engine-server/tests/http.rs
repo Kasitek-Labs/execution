@@ -1,0 +1,213 @@
+use engine_client::{Client, ClientError};
+use engine_contracts::{
+    ExecutionId, RetryPolicy, StepKey, StepKind, SubmitExecution, WaitKind, WaitResolution,
+    WorkerId, WorkloadRef,
+};
+use engine_core::{Engine, SystemClock};
+use engine_server::{app, AppState, ServerConfig};
+use engine_store_sqlite::SqliteStore;
+use serde_json::json;
+use std::time::Duration;
+use tokio::net::TcpListener;
+
+async fn start_server() -> (String, tokio::task::JoinHandle<()>) {
+    let store = SqliteStore::in_memory().expect("store");
+    let engine = Engine::new(store, Box::new(SystemClock));
+    let state = AppState::new(
+        engine,
+        ServerConfig {
+            auth_token: Some("test-token".to_owned()),
+            tenant_id: "test-tenant".to_owned(),
+        },
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app(state)).await.expect("server");
+    });
+    (format!("http://{address}"), handle)
+}
+
+fn client(base_url: &str) -> Client {
+    Client::new(base_url).with_auth("test-token", "test-tenant")
+}
+
+fn submit(id: &str) -> SubmitExecution {
+    SubmitExecution {
+        execution_id: ExecutionId::from(id),
+        workload: WorkloadRef::new("agent", "v1").expect("workload"),
+        input: json!({ "question": "hi" }),
+        idempotency_key: None,
+        retry_policy: RetryPolicy::default(),
+    }
+}
+
+#[tokio::test]
+async fn http_worker_round_trip_and_sse_replay() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+
+    let execution = client.submit(&submit("exec-1")).await.expect("submit");
+    assert_eq!(execution.status, engine_contracts::ExecutionStatus::Ready);
+
+    let first = client
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+    let step = client
+        .commit(
+            &first,
+            &StepKey::from("step-1"),
+            &StepKind::from("task"),
+            &json!({}),
+            &json!({ "value": 1 }),
+        )
+        .await
+        .expect("commit");
+    assert_eq!(step.output, json!({ "value": 1 }));
+
+    let completed = client
+        .complete(&first, &json!({ "done": true }))
+        .await
+        .expect("complete");
+    assert_eq!(
+        completed.status,
+        engine_contracts::ExecutionStatus::Completed
+    );
+
+    let events = client
+        .events(&ExecutionId::from("exec-1"))
+        .await
+        .expect("events");
+    assert_eq!(events.len(), 5);
+    assert!(matches!(
+        events.first(),
+        Some(engine_contracts::ExecutionEvent::Accepted { .. })
+    ));
+    assert!(matches!(
+        events.last(),
+        Some(engine_contracts::ExecutionEvent::Completed { .. })
+    ));
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn http_rejects_stale_attempts_and_bad_auth() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+    client.submit(&submit("exec-1")).await.expect("submit");
+    let lease = client
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+    client.complete(&lease, &json!({})).await.expect("complete");
+
+    let error = client
+        .commit(
+            &lease,
+            &StepKey::from("late"),
+            &StepKind::from("task"),
+            &json!({}),
+            &json!({}),
+        )
+        .await
+        .expect_err("stale commit");
+    assert!(matches!(error, ClientError::Api { status: 409, .. }));
+
+    let unauthorized = Client::new(&base_url).with_auth("wrong", "test-tenant");
+    let error = unauthorized.list().await.expect_err("unauthorized");
+    assert!(matches!(error, ClientError::Api { status: 401, .. }));
+
+    let wrong_tenant = Client::new(&base_url).with_auth("test-token", "other");
+    let error = wrong_tenant.list().await.expect_err("tenant");
+    assert!(matches!(error, ClientError::Api { status: 403, .. }));
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn http_approval_wait_round_trip() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+    client.submit(&submit("exec-1")).await.expect("submit");
+    let lease = client
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+
+    let outcome = client
+        .suspend(
+            &lease,
+            &StepKey::from("approval-1"),
+            &WaitKind::Approval {
+                request: json!({ "tool": "charge" }),
+            },
+        )
+        .await
+        .expect("suspend");
+    let wait_id = match outcome {
+        engine_contracts::SuspendOutcome::Waiting(wait) => wait.id,
+        other => panic!("expected waiting, got {other:?}"),
+    };
+
+    assert!(client
+        .lease(&WorkerId::from("worker-2"), 30_000)
+        .await
+        .expect("lease")
+        .is_none());
+
+    client
+        .resolve_wait(
+            &ExecutionId::from("exec-1"),
+            &wait_id,
+            &WaitResolution::Approved {
+                data: json!({ "ok": true }),
+            },
+        )
+        .await
+        .expect("resolve");
+
+    let lease = client
+        .lease(&WorkerId::from("worker-2"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+    let step = client
+        .get(&ExecutionId::from("exec-1"))
+        .await
+        .expect("execution");
+    assert!(step.steps.contains_key(&StepKey::from("approval-1")));
+    client
+        .complete(&lease, &json!({ "approved": true }))
+        .await
+        .expect("complete");
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn http_two_workers_race_for_one_execution() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+    client.submit(&submit("exec-1")).await.expect("submit");
+
+    let worker_one = WorkerId::from("worker-1");
+    let worker_two = WorkerId::from("worker-2");
+    let (first, second) = tokio::join!(
+        client.lease(&worker_one, 30_000),
+        client.lease(&worker_two, 30_000)
+    );
+    let first = first.expect("first lease");
+    let second = second.expect("second lease");
+    assert_eq!(
+        usize::from(first.is_some()) + usize::from(second.is_some()),
+        1
+    );
+
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    handle.abort();
+}
