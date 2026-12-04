@@ -11,7 +11,7 @@ publish = false
 engine-contracts = { path = "../engine-contracts" }
 engine-core = { path = "../engine-core" }
 async-trait.workspace = true
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde_json.workspace = true
 
 [dev-dependencies]
