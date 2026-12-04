@@ -56,6 +56,15 @@ impl Client {
         self.get_json(&format!("/v1/executions/{id}")).await
     }
 
+    pub async fn get_step(
+        &self,
+        id: &ExecutionId,
+        key: &StepKey,
+    ) -> Result<Option<StepRecord>, ClientError> {
+        self.get_json(&format!("/v1/executions/{id}/steps/{key}"))
+            .await
+    }
+
     pub async fn list(&self) -> Result<Vec<Execution>, ClientError> {
         self.get_json("/v1/executions").await
     }
@@ -198,6 +207,10 @@ impl Client {
     ) -> Result<SuspendOutcome, ClientError> {
         self.post("/v1/worker/suspend", &SuspendBody { lease, op_id, wait })
             .await
+    }
+
+    pub async fn tick(&self) -> Result<Vec<ExecutionEvent>, ClientError> {
+        self.post("/v1/admin/tick", &EmptyBody {}).await
     }
 
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
