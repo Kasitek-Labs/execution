@@ -513,3 +513,67 @@ async fn run_session_lease_long_polls_when_no_work_exists() {
     );
     handle.abort();
 }
+
+#[tokio::test]
+async fn batch_commit_registration_and_protocol_trace() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+    client.submit(&submit("exec-batch")).await.expect("submit");
+    let lease = client
+        .lease(&WorkerId::from("batch-worker"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+    let http = reqwest::Client::new();
+    let registration = http
+        .post(format!("{base_url}/v1/worker/register"))
+        .header("authorization", "Bearer test-token")
+        .header("x-tenant-id", "test-tenant")
+        .json(&json!({
+            "worker_id": "batch-worker",
+            "capabilities": ["run-session", "long-poll", "batch-journal"],
+        }))
+        .send()
+        .await
+        .expect("register");
+    assert_eq!(registration.status(), 200);
+
+    let batch = http
+        .post(format!(
+            "{base_url}/v1/worker/run-sessions/exec-batch/steps/batch"
+        ))
+        .header("authorization", "Bearer test-token")
+        .header("x-tenant-id", "test-tenant")
+        .json(&json!({
+            "lease": lease,
+            "steps": [
+                { "key": "batch-1", "kind": "model", "input": {}, "output": { "value": 1 } },
+                { "key": "batch-2", "kind": "tool", "input": {}, "output": { "value": 2 } }
+            ]
+        }))
+        .send()
+        .await
+        .expect("batch");
+    assert_eq!(batch.status(), 200);
+    let records: Vec<serde_json::Value> = batch.json().await.expect("records");
+    assert_eq!(records.len(), 2);
+
+    client
+        .complete(&lease, &json!({ "done": true }))
+        .await
+        .expect("complete");
+    let events = http
+        .get(format!("{base_url}/v1/executions/exec-batch/events"))
+        .header("authorization", "Bearer test-token")
+        .header("x-tenant-id", "test-tenant")
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .expect("events")
+        .text()
+        .await
+        .expect("event text");
+    assert_eq!(events.matches("\"type\":\"leased\"").count(), 1);
+    assert_eq!(events.matches("\"type\":\"step_committed\"").count(), 2);
+    handle.abort();
+}

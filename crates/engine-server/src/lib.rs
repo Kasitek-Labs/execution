@@ -16,8 +16,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use engine_contracts::{
     Budget, DeployImpact, EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId,
-    JsonValue, Lease, StepContract, StepKey, StepKind, SubmitExecution, SuspendOutcome, WaitId,
-    WaitKind, WaitResolution, WorkerId, WorkloadContract,
+    JsonValue, Lease, StepContract, StepInput, StepKey, StepKind, SubmitExecution, SuspendOutcome,
+    WaitId, WaitKind, WaitResolution, WorkerId, WorkloadContract,
 };
 use engine_core::{Engine, Store};
 use engine_store_postgres::PgStore;
@@ -270,6 +270,11 @@ pub fn app(state: AppState) -> Router {
             "/v1/worker/run-sessions/:id/steps",
             post(worker_run_session_commit),
         )
+        .route(
+            "/v1/worker/run-sessions/:id/steps/batch",
+            post(worker_run_session_commit_batch),
+        )
+        .route("/v1/worker/register", post(worker_register))
         .route(
             "/v1/worker/run-sessions/:id/complete",
             post(worker_run_session_complete),
@@ -871,6 +876,56 @@ async fn worker_run_session_commit(
     Ok(Json(step))
 }
 
+async fn worker_run_session_commit_batch(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(request): Json<BatchCommitRequest>,
+) -> Result<Json<Vec<engine_contracts::StepRecord>>, ApiError> {
+    authorize(&state, &headers)?;
+    ensure_run(&request.lease, &id)?;
+    authorize_worker(
+        &state,
+        &headers,
+        "POST",
+        &format!("/v1/worker/run-sessions/{id}/steps/batch"),
+    )?;
+    state
+        .metrics
+        .steps
+        .fetch_add(request.steps.len() as u64, Ordering::Relaxed);
+    let mut engine = state.engine.lock().await;
+    let mut steps = Vec::with_capacity(request.steps.len());
+    for step in request.steps {
+        steps.push(StepInput {
+            key: step.key,
+            kind: step.kind,
+            input: state.payload.protect(step.input)?,
+            output: state.payload.protect(step.output)?,
+        });
+    }
+    let mut records = engine.commit_steps(&request.lease, steps).await?;
+    for record in &mut records {
+        record.input = state.payload.reveal(record.input.clone())?;
+        record.output = state.payload.reveal(record.output.clone())?;
+    }
+    Ok(Json(records))
+}
+
+async fn worker_register(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<RegisterRequest>,
+) -> Result<Json<RegisterResponse>, ApiError> {
+    authorize(&state, &headers)?;
+    authorize_worker(&state, &headers, "POST", "/v1/worker/register")?;
+    Ok(Json(RegisterResponse {
+        protocol_version: 1,
+        worker_id: request.worker_id,
+        capabilities: request.capabilities,
+    }))
+}
+
 async fn worker_run_session_complete(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1264,6 +1319,34 @@ struct CommitStepRequest {
     kind: StepKind,
     input: JsonValue,
     output: JsonValue,
+}
+
+#[derive(Debug, Deserialize)]
+struct BatchCommitRequest {
+    lease: Lease,
+    steps: Vec<BatchStep>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BatchStep {
+    key: StepKey,
+    kind: StepKind,
+    input: JsonValue,
+    output: JsonValue,
+}
+
+#[derive(Debug, Deserialize)]
+struct RegisterRequest {
+    worker_id: WorkerId,
+    #[serde(default)]
+    capabilities: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct RegisterResponse {
+    protocol_version: u32,
+    worker_id: WorkerId,
+    capabilities: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
