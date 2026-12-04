@@ -258,12 +258,30 @@ pub fn app(state: AppState) -> Router {
             post(register_contract).get(get_contract),
         )
         .route("/v1/workloads/:name/impact", get(impact))
-        .route("/v1/worker/run-sessions/lease", post(worker_run_session_lease))
-        .route("/v1/worker/run-sessions/:id/heartbeat", post(worker_run_session_heartbeat))
-        .route("/v1/worker/run-sessions/:id/steps", post(worker_run_session_commit))
-        .route("/v1/worker/run-sessions/:id/complete", post(worker_run_session_complete))
-        .route("/v1/worker/run-sessions/:id/fail", post(worker_run_session_fail))
-        .route("/v1/worker/run-sessions/:id/suspend", post(worker_run_session_suspend))
+        .route(
+            "/v1/worker/run-sessions/lease",
+            post(worker_run_session_lease),
+        )
+        .route(
+            "/v1/worker/run-sessions/:id/heartbeat",
+            post(worker_run_session_heartbeat),
+        )
+        .route(
+            "/v1/worker/run-sessions/:id/steps",
+            post(worker_run_session_commit),
+        )
+        .route(
+            "/v1/worker/run-sessions/:id/complete",
+            post(worker_run_session_complete),
+        )
+        .route(
+            "/v1/worker/run-sessions/:id/fail",
+            post(worker_run_session_fail),
+        )
+        .route(
+            "/v1/worker/run-sessions/:id/suspend",
+            post(worker_run_session_suspend),
+        )
         .route("/v1/worker/lease", post(worker_lease))
         .route("/v1/worker/heartbeat", post(worker_heartbeat))
         .route("/v1/worker/steps", post(worker_commit))
@@ -777,12 +795,7 @@ async fn worker_run_session_lease(
     Json(request): Json<LeaseRequest>,
 ) -> Result<Json<Option<Lease>>, ApiError> {
     authorize(&state, &headers)?;
-    authorize_worker(
-        &state,
-        &headers,
-        "POST",
-        "/v1/worker/run-sessions/lease",
-    )?;
+    authorize_worker(&state, &headers, "POST", "/v1/worker/run-sessions/lease")?;
     let mut engine = state.engine.lock().await;
     let lease = engine.lease(request.worker_id, request.lease_ms).await?;
     if lease.is_some() {
@@ -795,7 +808,9 @@ fn ensure_run(lease: &Lease, id: &str) -> Result<(), ApiError> {
     if lease.execution_id.as_str() == id {
         Ok(())
     } else {
-        Err(ApiError::forbidden("lease execution does not match run session"))
+        Err(ApiError::forbidden(
+            "lease execution does not match run session",
+        ))
     }
 }
 
