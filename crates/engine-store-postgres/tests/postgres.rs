@@ -32,6 +32,7 @@ fn submit(id: &str) -> SubmitExecution {
         input: json!({ "question": "hi" }),
         idempotency_key: None,
         retry_policy: engine_contracts::RetryPolicy::default(),
+        budget: engine_contracts::Budget::default(),
     }
 }
 

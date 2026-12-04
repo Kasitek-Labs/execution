@@ -402,6 +402,8 @@ pub struct SubmitExecution {
     pub idempotency_key: Option<String>,
     #[serde(default)]
     pub retry_policy: RetryPolicy,
+    #[serde(default)]
+    pub budget: Budget,
 }
 
 /// A durable execution and its journal.
@@ -472,6 +474,7 @@ impl Execution {
             current_attempt: None,
             attempts: Vec::new(),
             retry_policy: command.retry_policy,
+            budget: command.budget,
             next_attempt_at: None,
             last_error: None,
             steps: BTreeMap::new(),
@@ -483,7 +486,6 @@ impl Execution {
             parent_id: None,
             root_id: None,
             depth: 0,
-            budget: Budget::default(),
             usage: Usage::default(),
             budget_exceeded: false,
             reserved_tokens: 0,

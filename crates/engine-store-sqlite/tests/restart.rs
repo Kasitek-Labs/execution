@@ -15,6 +15,7 @@ async fn submit(engine: &mut Engine<SqliteStore>, id: &str) -> ExecutionId {
             input: json!({ "question": "hi" }),
             idempotency_key: None,
             retry_policy: engine_contracts::RetryPolicy::default(),
+            budget: engine_contracts::Budget::default(),
         })
         .await
         .expect("submit");
@@ -161,6 +162,7 @@ async fn idempotency_key_survives_restart() {
                 input: json!({ "question": "hi" }),
                 idempotency_key: Some("key-1".to_owned()),
                 retry_policy: engine_contracts::RetryPolicy::default(),
+                budget: engine_contracts::Budget::default(),
             })
             .await
             .expect("submit");
@@ -175,6 +177,7 @@ async fn idempotency_key_survives_restart() {
             input: json!({ "question": "hi" }),
             idempotency_key: Some("key-1".to_owned()),
             retry_policy: engine_contracts::RetryPolicy::default(),
+            budget: engine_contracts::Budget::default(),
         })
         .await
         .expect("idempotent submit");

@@ -91,6 +91,7 @@ async fn idempotency_key_with_different_input_is_rejected() {
             input: json!({ "x": 2 }),
             idempotency_key: Some("key-1".to_owned()),
             retry_policy: engine_contracts::RetryPolicy::default(),
+            budget: engine_contracts::Budget::default(),
         })
         .await
         .expect_err("expected error");

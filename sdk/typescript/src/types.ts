@@ -62,6 +62,10 @@ export interface SubmitExecution {
   input: JsonValue;
   idempotency_key?: string | null;
   retry_policy?: RetryPolicy;
+  budget?: {
+    max_tokens?: number | null;
+    max_cost_micros?: number | null;
+  };
 }
 
 export type WaitKind =

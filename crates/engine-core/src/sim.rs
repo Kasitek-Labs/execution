@@ -58,6 +58,7 @@ impl Sim {
                 input,
                 idempotency_key: idempotency_key.map(str::to_owned),
                 retry_policy: RetryPolicy::default(),
+                budget: engine_contracts::Budget::default(),
             })
             .await
             .expect("submit")
