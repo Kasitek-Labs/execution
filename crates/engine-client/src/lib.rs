@@ -1,8 +1,9 @@
 //! Rust client for the execution engine HTTP API.
 
 use engine_contracts::{
-    Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue, Lease, StepKey, StepKind,
-    StepRecord, SubmitExecution, SuspendOutcome, WaitId, WaitKind, WaitResolution, WorkerId,
+    DeployImpact, Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue, Lease,
+    StepContract, StepKey, StepKind, StepRecord, SubmitExecution, SuspendOutcome, WaitId, WaitKind,
+    WaitResolution, WorkerId, WorkloadContract,
 };
 use reqwest::{Method, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -213,6 +214,54 @@ impl Client {
         self.post("/v1/admin/tick", &EmptyBody {}).await
     }
 
+    pub async fn reassign_version(
+        &self,
+        id: &ExecutionId,
+        version: &str,
+    ) -> Result<Execution, ClientError> {
+        self.post(
+            &format!("/v1/executions/{id}/reassign"),
+            &ReassignBody { version },
+        )
+        .await
+    }
+
+    pub async fn register_contract(
+        &self,
+        name: &str,
+        version: &str,
+        compatible_with: &[String],
+        steps: &[StepContract],
+    ) -> Result<WorkloadContract, ClientError> {
+        self.post(
+            &format!("/v1/workloads/{name}/versions/{version}/contract"),
+            &ContractBody {
+                compatible_with,
+                steps,
+            },
+        )
+        .await
+    }
+
+    pub async fn get_contract(
+        &self,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<WorkloadContract>, ClientError> {
+        self.get_json(&format!("/v1/workloads/{name}/versions/{version}/contract"))
+            .await
+    }
+
+    pub async fn deploy_impact(
+        &self,
+        name: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<DeployImpact, ClientError> {
+        self.get_json(&format!("/v1/workloads/{name}/impact?from={from}&to={to}"))
+            .await
+    }
+
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         let mut request = self
             .http
@@ -305,4 +354,15 @@ struct SuspendBody<'a> {
     lease: &'a Lease,
     op_id: &'a StepKey,
     wait: &'a WaitKind,
+}
+
+#[derive(Debug, Serialize)]
+struct ReassignBody<'a> {
+    version: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct ContractBody<'a> {
+    compatible_with: &'a [String],
+    steps: &'a [StepContract],
 }

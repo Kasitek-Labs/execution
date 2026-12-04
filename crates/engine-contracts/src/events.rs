@@ -99,4 +99,10 @@ pub enum ExecutionEvent {
         execution_id: ExecutionId,
         at: Timestamp,
     },
+    VersionReassigned {
+        execution_id: ExecutionId,
+        from_version: String,
+        to_version: String,
+        at: Timestamp,
+    },
 }

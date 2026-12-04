@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use engine_contracts::{
     EngineError, Execution, ExecutionEvent, ExecutionId, ExecutionStatus, Lease, Timestamp,
-    WorkerId,
+    WorkerId, WorkloadContract,
 };
 use std::collections::BTreeMap;
 
@@ -37,6 +37,12 @@ pub trait Store: Send {
         now: Timestamp,
         lease_ms: u64,
     ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError>;
+    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError>;
+    async fn get_contract(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Option<WorkloadContract>, EngineError>;
 }
 
 /// In-memory store used by unit tests, simulation, and the CLI's ephemeral mode.
@@ -44,6 +50,7 @@ pub trait Store: Send {
 pub struct InMemoryStore {
     executions: BTreeMap<ExecutionId, Execution>,
     idempotency: BTreeMap<String, ExecutionId>,
+    contracts: BTreeMap<(String, String), WorkloadContract>,
 }
 
 impl InMemoryStore {
@@ -160,5 +167,24 @@ impl Store for InMemoryStore {
             }
         }
         Ok(None)
+    }
+
+    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
+        self.contracts.insert(
+            (contract.workload.clone(), contract.version.clone()),
+            contract,
+        );
+        Ok(())
+    }
+
+    async fn get_contract(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Option<WorkloadContract>, EngineError> {
+        Ok(self
+            .contracts
+            .get(&(workload.to_owned(), version.to_owned()))
+            .cloned())
     }
 }
