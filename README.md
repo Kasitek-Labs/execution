@@ -6,12 +6,13 @@ An open-source, general-purpose durable execution engine written in Rust for dis
 
 ## Implementation
 
-Current milestone: **Phase 0–5** — workspace, architecture decisions, pure execution state machine, durable step journal, deterministic simulation, SQLite + PostgreSQL stores, CLI, HTTP server/worker protocol, Rust client, and TypeScript SDK/runtime adapter.
+Current milestone: **Phase 0–6** — workspace, architecture decisions, pure execution state machine, durable step journal, deterministic simulation, SQLite + PostgreSQL stores, CLI, HTTP server/worker protocol, Rust client, TypeScript SDK/runtime adapter, and run inspector UI.
 
 - Linear: [KasiTek Execution Engine — V1 Implementation](https://linear.app/kasitek/project/kasitek-execution-engine-v1-implementation-08231f027ab2)
 - Stash note: `e74a2d2f-2e27-4a06-8472-25f9bdacada9`
 - Crates: `engine-contracts`, `engine-core`, `engine-store-sqlite`, `engine-store-postgres`, `engine-server`, `engine-client`, `engine-cli`
 - TypeScript SDK: [`sdk/typescript`](sdk/typescript) — client and `DurableExecutionAdapter`
+- Run inspector: `http://127.0.0.1:8080/ui` (served by `engine-server`; read-only until controls are enabled)
 - The engine is Rust. The TypeScript SDK is a worker-side client and `ExecutionAdapter`, not the engine.
 
 ```bash
