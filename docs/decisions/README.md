@@ -9,6 +9,7 @@ Use short numbered architecture decision records (ADRs). Status: proposed, accep
 - [0001: Worker-driven step journal](0001-worker-driven-step-journal.md)
 - [0002: Storage and deployment model](0002-storage-and-deployment.md)
 - [0003: Worker protocol, leases, and fencing](0003-worker-protocol-leases-fencing.md)
+- [0004: SQLite store layout and atomic events](0004-sqlite-store-and-atomic-events.md)
 
 ## Template
 
