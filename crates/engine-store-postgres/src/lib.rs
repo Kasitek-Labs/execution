@@ -546,7 +546,8 @@ fn event_at(event: &ExecutionEvent) -> Timestamp {
         | ExecutionEvent::VersionReassigned { at, .. }
         | ExecutionEvent::StateChanged { at, .. }
         | ExecutionEvent::StateDeleted { at, .. }
-        | ExecutionEvent::BudgetExceeded { at, .. } => *at,
+        | ExecutionEvent::BudgetExceeded { at, .. }
+        | ExecutionEvent::WaitReminder { at, .. } => *at,
     }
 }
 

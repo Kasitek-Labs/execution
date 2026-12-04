@@ -5,9 +5,12 @@ use engine_contracts::{
     StepContract, StepKey, StepKind, StepRecord, SubmitExecution, SuspendOutcome, WaitId, WaitKind,
     WaitResolution, WorkerId, WorkloadContract,
 };
+use hmac::{Hmac, Mac};
 use reqwest::{Method, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
+use sha2::Sha256;
+use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 /// Client error.
@@ -19,6 +22,8 @@ pub enum ClientError {
     Api { status: u16, body: String },
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("worker signing failed")]
+    Signing,
 }
 
 /// Async client for the engine server.
@@ -28,6 +33,7 @@ pub struct Client {
     http: reqwest::Client,
     auth_token: Option<String>,
     tenant_id: String,
+    worker_secret: Option<String>,
 }
 
 impl Client {
@@ -39,6 +45,7 @@ impl Client {
             http: reqwest::Client::new(),
             auth_token: None,
             tenant_id: "default".to_owned(),
+            worker_secret: None,
         }
     }
 
@@ -46,6 +53,12 @@ impl Client {
     pub fn with_auth(mut self, token: impl Into<String>, tenant: impl Into<String>) -> Self {
         self.auth_token = Some(token.into());
         self.tenant_id = tenant.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_worker_secret(mut self, secret: impl Into<String>) -> Self {
+        self.worker_secret = Some(secret.into());
         self
     }
 
@@ -157,19 +170,24 @@ impl Client {
         worker_id: &WorkerId,
         lease_ms: u64,
     ) -> Result<Option<Lease>, ClientError> {
-        self.post(
+        self.post_worker(
             "/v1/worker/lease",
             &LeaseBody {
                 worker_id,
                 lease_ms,
             },
+            worker_id.as_str(),
         )
         .await
     }
 
     pub async fn heartbeat(&self, lease: &Lease, lease_ms: u64) -> Result<Lease, ClientError> {
-        self.post("/v1/worker/heartbeat", &HeartbeatBody { lease, lease_ms })
-            .await
+        self.post_worker(
+            "/v1/worker/heartbeat",
+            &HeartbeatBody { lease, lease_ms },
+            lease.worker_id.as_str(),
+        )
+        .await
     }
 
     pub async fn commit(
@@ -180,7 +198,7 @@ impl Client {
         input: &JsonValue,
         output: &JsonValue,
     ) -> Result<StepRecord, ClientError> {
-        self.post(
+        self.post_worker(
             "/v1/worker/steps",
             &CommitBody {
                 lease,
@@ -189,6 +207,7 @@ impl Client {
                 input,
                 output,
             },
+            lease.worker_id.as_str(),
         )
         .await
     }
@@ -198,8 +217,12 @@ impl Client {
         lease: &Lease,
         output: &JsonValue,
     ) -> Result<Execution, ClientError> {
-        self.post("/v1/worker/complete", &CompleteBody { lease, output })
-            .await
+        self.post_worker(
+            "/v1/worker/complete",
+            &CompleteBody { lease, output },
+            lease.worker_id.as_str(),
+        )
+        .await
     }
 
     pub async fn fail(
@@ -207,8 +230,12 @@ impl Client {
         lease: &Lease,
         error: &ExecutionError,
     ) -> Result<Execution, ClientError> {
-        self.post("/v1/worker/fail", &FailBody { lease, error })
-            .await
+        self.post_worker(
+            "/v1/worker/fail",
+            &FailBody { lease, error },
+            lease.worker_id.as_str(),
+        )
+        .await
     }
 
     pub async fn suspend(
@@ -217,8 +244,12 @@ impl Client {
         op_id: &StepKey,
         wait: &WaitKind,
     ) -> Result<SuspendOutcome, ClientError> {
-        self.post("/v1/worker/suspend", &SuspendBody { lease, op_id, wait })
-            .await
+        self.post_worker(
+            "/v1/worker/suspend",
+            &SuspendBody { lease, op_id, wait },
+            lease.worker_id.as_str(),
+        )
+        .await
     }
 
     pub async fn tick(&self) -> Result<Vec<ExecutionEvent>, ClientError> {
@@ -287,6 +318,19 @@ impl Client {
             .await
     }
 
+    pub async fn submit_child_reserved(
+        &self,
+        parent: &ExecutionId,
+        command: &SubmitExecution,
+        budget: &Budget,
+    ) -> Result<Execution, ClientError> {
+        self.post(
+            &format!("/v1/executions/{parent}/children/reserved"),
+            &ReservedChildBody { command, budget },
+        )
+        .await
+    }
+
     pub async fn set_budget(
         &self,
         id: &ExecutionId,
@@ -309,13 +353,21 @@ impl Client {
         key: &str,
         value: &JsonValue,
     ) -> Result<Execution, ClientError> {
-        self.post("/v1/worker/state", &StateBody { lease, key, value })
-            .await
+        self.post_worker(
+            "/v1/worker/state",
+            &StateBody { lease, key, value },
+            lease.worker_id.as_str(),
+        )
+        .await
     }
 
     pub async fn delete_state(&self, lease: &Lease, key: &str) -> Result<Execution, ClientError> {
-        self.post("/v1/worker/state/delete", &StateDeleteBody { lease, key })
-            .await
+        self.post_worker(
+            "/v1/worker/state/delete",
+            &StateDeleteBody { lease, key },
+            lease.worker_id.as_str(),
+        )
+        .await
     }
 
     pub async fn charge(
@@ -324,13 +376,14 @@ impl Client {
         tokens: u64,
         cost_micros: u64,
     ) -> Result<Execution, ClientError> {
-        self.post(
+        self.post_worker(
             "/v1/worker/usage",
             &UsageBody {
                 lease,
                 tokens,
                 cost_micros,
             },
+            lease.worker_id.as_str(),
         )
         .await
     }
@@ -352,6 +405,32 @@ impl Client {
 
     async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
         let response = self.request(Method::GET, path).send().await?;
+        self.parse(response).await
+    }
+
+    async fn post_worker<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+        worker_id: &str,
+    ) -> Result<T, ClientError> {
+        let mut request = self.request(Method::POST, path).json(body);
+        if let Some(secret) = self.worker_secret.as_deref() {
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |duration| duration.as_millis());
+            let timestamp = u64::try_from(timestamp).unwrap_or(u64::MAX);
+            let canonical = format!("{timestamp}\nPOST\n{path}\n{worker_id}");
+            let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes())
+                .map_err(|_| ClientError::Signing)?;
+            mac.update(canonical.as_bytes());
+            let signature = hex::encode(mac.finalize().into_bytes());
+            request = request
+                .header("x-worker-id", worker_id)
+                .header("x-worker-timestamp", timestamp.to_string())
+                .header("x-worker-signature", signature);
+        }
+        let response = request.send().await?;
         self.parse(response).await
     }
 
@@ -442,6 +521,12 @@ struct ReassignBody<'a> {
 struct ContractBody<'a> {
     compatible_with: &'a [String],
     steps: &'a [StepContract],
+}
+
+#[derive(Debug, Serialize)]
+struct ReservedChildBody<'a> {
+    command: &'a SubmitExecution,
+    budget: &'a Budget,
 }
 
 #[derive(Debug, Serialize)]

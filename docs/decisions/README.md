@@ -16,6 +16,7 @@ Use short numbered architecture decision records (ADRs). Status: proposed, accep
 - [0008: Workload contracts and deploy impact](0008-workload-contracts-and-deploy-impact.md)
 - [0009: Agent-native primitives](0009-agent-primitives.md)
 - [0010: V1 hardening and release boundary](0010-v1-hardening.md)
+- [0011: Tenant protection, signed workers, and OTel](0011-tenant-protection-and-signed-workers.md)
 
 ## Template
 

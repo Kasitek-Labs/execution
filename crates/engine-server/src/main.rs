@@ -5,23 +5,38 @@
 //! - `DATABASE_URL` (PostgreSQL; takes precedence over `ENGINE_DB`)
 //! - `ENGINE_AUTH_TOKEN` (optional; enables bearer auth)
 //! - `ENGINE_TENANT_ID` (default `default`; required as `x-tenant-id`)
+//! - `ENGINE_WORKER_SECRET` (optional; enables signed worker requests)
+//! - `ENGINE_TENANT_KEY` (optional; 32-byte hex key for journal encryption)
+//! - `ENGINE_REDACT_PATTERNS` (optional; comma-separated extra regexes)
+//! - `ENGINE_TLS_CERT` / `ENGINE_TLS_KEY` (optional; enable TLS)
+//! - `OTEL_EXPORTER_OTLP_ENDPOINT` (optional; enable OTLP trace export)
 
 use engine_core::{Engine, SystemClock};
-use engine_server::{serve_addr, AppState, ServerConfig, ServerStore};
+use engine_server::{app, serve_addr, AppState, ServerConfig, ServerStore};
 use engine_store_postgres::PgStore;
 use engine_store_sqlite::SqliteStore;
+use std::net::SocketAddr;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .json()
-        .try_init();
+    engine_server::telemetry::init_telemetry("kasitek-engine-server");
 
     let addr = std::env::var("ENGINE_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_owned());
     let db = std::env::var("ENGINE_DB").unwrap_or_else(|_| "engine.sqlite".to_owned());
     let auth_token = std::env::var("ENGINE_AUTH_TOKEN").ok();
     let tenant_id = std::env::var("ENGINE_TENANT_ID").unwrap_or_else(|_| "default".to_owned());
+    let worker_secret = std::env::var("ENGINE_WORKER_SECRET").ok();
+    let tenant_key = std::env::var("ENGINE_TENANT_KEY").ok();
+    let redact_patterns = std::env::var("ENGINE_REDACT_PATTERNS")
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|pattern| !pattern.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
 
     let store = match std::env::var("DATABASE_URL") {
         Ok(database_url) => {
@@ -39,9 +54,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ServerConfig {
             auth_token,
             tenant_id,
+            worker_secret,
+            tenant_key,
+            redact_patterns,
         },
-    );
+    )?;
     eprintln!("kasitek-engine-server listening on {addr}");
-    serve_addr(&addr, state).await?;
+
+    let address: SocketAddr = addr.parse()?;
+    match (
+        std::env::var("ENGINE_TLS_CERT"),
+        std::env::var("ENGINE_TLS_KEY"),
+    ) {
+        (Ok(cert), Ok(key)) => {
+            let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
+            axum_server::bind_rustls(address, config)
+                .serve(app(state).into_make_service())
+                .await?;
+        }
+        _ => serve_addr(&addr, state).await?,
+    }
     Ok(())
 }

@@ -299,10 +299,22 @@ pub enum StepCommitOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WaitKind {
-    Approval { request: JsonValue },
-    Timer { deadline: Timestamp },
-    Signal { name: String },
-    Child { execution_id: ExecutionId },
+    Approval {
+        request: JsonValue,
+        #[serde(default)]
+        reminder_at: Option<Timestamp>,
+        #[serde(default)]
+        escalation_target: Option<String>,
+    },
+    Timer {
+        deadline: Timestamp,
+    },
+    Signal {
+        name: String,
+    },
+    Child {
+        execution_id: ExecutionId,
+    },
 }
 
 impl WaitKind {
@@ -326,6 +338,8 @@ pub struct Wait {
     pub attempt_id: AttemptId,
     pub fencing_token: u64,
     pub created_at: Timestamp,
+    #[serde(default)]
+    pub reminder_sent: bool,
 }
 
 /// Resolution delivered to a wait.
@@ -427,6 +441,10 @@ pub struct Execution {
     #[serde(default)]
     pub budget_exceeded: bool,
     #[serde(default)]
+    pub reserved_tokens: u64,
+    #[serde(default)]
+    pub reserved_cost_micros: u64,
+    #[serde(default)]
     pub state: BTreeMap<String, JsonValue>,
 }
 
@@ -468,6 +486,8 @@ impl Execution {
             budget: Budget::default(),
             usage: Usage::default(),
             budget_exceeded: false,
+            reserved_tokens: 0,
+            reserved_cost_micros: 0,
             state: BTreeMap::new(),
         })
     }
@@ -655,6 +675,7 @@ impl Execution {
             attempt_id: attempt.id,
             fencing_token: attempt.fencing_token,
             created_at: now,
+            reminder_sent: false,
         };
         self.status = ExecutionStatus::Waiting;
         self.updated_at = now;
@@ -900,6 +921,28 @@ impl Execution {
             }
         }
 
+        if self.status == ExecutionStatus::Waiting {
+            if let Some(wait) = &mut self.wait {
+                if let WaitKind::Approval {
+                    reminder_at: Some(reminder_at),
+                    escalation_target,
+                    ..
+                } = &wait.kind
+                {
+                    if *reminder_at <= now && !wait.reminder_sent {
+                        wait.reminder_sent = true;
+                        events.push(ExecutionEvent::WaitReminder {
+                            execution_id: self.id.clone(),
+                            wait_id: wait.id.clone(),
+                            escalation_target: escalation_target.clone(),
+                            at: now,
+                        });
+                        self.updated_at = now;
+                    }
+                }
+            }
+        }
+
         Ok(events)
     }
 
@@ -931,6 +974,54 @@ impl Execution {
         self.budget = parent.budget.clone();
         self.updated_at = now;
         Ok(())
+    }
+
+    /// Reserve child budget against this execution's remaining cap.
+    pub fn reserve_budget(&mut self, budget: &Budget) -> Result<(), EngineError> {
+        let tokens = budget.max_tokens.unwrap_or(0);
+        let cost = budget.max_cost_micros.unwrap_or(0);
+        if let Some(limit) = self.budget.max_tokens {
+            if self
+                .usage
+                .tokens
+                .saturating_add(self.reserved_tokens)
+                .saturating_add(tokens)
+                > limit
+            {
+                return Err(EngineError::Conflict(
+                    "child budget reservation exceeds parent token budget".into(),
+                ));
+            }
+        }
+        if let Some(limit) = self.budget.max_cost_micros {
+            if self
+                .usage
+                .cost_micros
+                .saturating_add(self.reserved_cost_micros)
+                .saturating_add(cost)
+                > limit
+            {
+                return Err(EngineError::Conflict(
+                    "child budget reservation exceeds parent cost budget".into(),
+                ));
+            }
+        }
+        self.reserved_tokens = self.reserved_tokens.saturating_add(tokens);
+        self.reserved_cost_micros = self.reserved_cost_micros.saturating_add(cost);
+        Ok(())
+    }
+
+    /// Release a child reservation and roll its usage up to this execution.
+    pub fn release_budget(&mut self, budget: &Budget, usage: &Usage) {
+        self.reserved_tokens = self
+            .reserved_tokens
+            .saturating_sub(budget.max_tokens.unwrap_or(0));
+        self.reserved_cost_micros = self
+            .reserved_cost_micros
+            .saturating_sub(budget.max_cost_micros.unwrap_or(0));
+        self.usage.tokens = self.usage.tokens.saturating_add(usage.tokens);
+        self.usage.cost_micros = self.usage.cost_micros.saturating_add(usage.cost_micros);
+        self.budget_exceeded = self.budget.exceeded(&self.usage);
     }
 
     /// Set the execution budget before or during work.

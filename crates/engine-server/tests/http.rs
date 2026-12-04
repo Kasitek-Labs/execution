@@ -11,15 +11,18 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 
 async fn start_server() -> (String, tokio::task::JoinHandle<()>) {
+    start_server_with(ServerConfig {
+        auth_token: Some("test-token".to_owned()),
+        tenant_id: "test-tenant".to_owned(),
+        ..ServerConfig::default()
+    })
+    .await
+}
+
+async fn start_server_with(config: ServerConfig) -> (String, tokio::task::JoinHandle<()>) {
     let store = SqliteStore::in_memory().expect("store");
     let engine = Engine::new(ServerStore::Sqlite(store), Box::new(SystemClock));
-    let state = AppState::new(
-        engine,
-        ServerConfig {
-            auth_token: Some("test-token".to_owned()),
-            tenant_id: "test-tenant".to_owned(),
-        },
-    );
+    let state = AppState::new(engine, config).expect("state");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
     let handle = tokio::spawn(async move {
@@ -145,6 +148,8 @@ async fn http_approval_wait_round_trip() {
             &StepKey::from("approval-1"),
             &WaitKind::Approval {
                 request: json!({ "tool": "charge" }),
+                reminder_at: None,
+                escalation_target: None,
             },
         )
         .await
@@ -397,5 +402,88 @@ async fn metrics_and_purge_endpoints() {
     let body = metrics.text().await.expect("body");
     assert!(body.contains("engine_http_requests_total"));
     assert!(body.contains("engine_executions_total"));
+    handle.abort();
+}
+
+#[tokio::test]
+async fn signed_worker_requests_are_enforced() {
+    let (base_url, handle) = start_server_with(ServerConfig {
+        auth_token: Some("test-token".to_owned()),
+        tenant_id: "test-tenant".to_owned(),
+        worker_secret: Some("worker-secret".to_owned()),
+        ..ServerConfig::default()
+    })
+    .await;
+    let unsigned = client(&base_url);
+    unsigned.submit(&submit("exec-1")).await.expect("submit");
+    let error = unsigned
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect_err("unsigned worker");
+    assert!(matches!(error, ClientError::Api { status: 401, .. }));
+
+    let signed = client(&base_url).with_worker_secret("worker-secret");
+    let lease = signed
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+    signed
+        .commit(
+            &lease,
+            &StepKey::from("step-1"),
+            &StepKind::from("task"),
+            &json!({}),
+            &json!({}),
+        )
+        .await
+        .expect("commit");
+    signed
+        .complete(&lease, &json!({ "done": true }))
+        .await
+        .expect("complete");
+    handle.abort();
+}
+
+#[tokio::test]
+async fn payloads_are_redacted_and_encrypted_at_rest() {
+    let (base_url, handle) = start_server_with(ServerConfig {
+        auth_token: Some("test-token".to_owned()),
+        tenant_id: "test-tenant".to_owned(),
+        tenant_key: Some("22".repeat(32)),
+        ..ServerConfig::default()
+    })
+    .await;
+    let client = client(&base_url);
+    let mut command = submit("exec-1");
+    command.input = json!({ "email": "person@example.com", "value": 1 });
+    let execution = client.submit(&command).await.expect("submit");
+    assert_eq!(execution.input["email"], "[REDACTED]");
+
+    let lease = client
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+    let step = client
+        .commit(
+            &lease,
+            &StepKey::from("step-1"),
+            &StepKind::from("task"),
+            &json!({}),
+            &json!({ "email": "secret@example.com", "value": 2 }),
+        )
+        .await
+        .expect("commit");
+    assert_eq!(step.output["email"], "[REDACTED]");
+    assert_eq!(step.output["value"], 2);
+
+    let stored = client
+        .get_step(&ExecutionId::from("exec-1"), &StepKey::from("step-1"))
+        .await
+        .expect("get step")
+        .expect("step");
+    assert_eq!(stored.output["email"], "[REDACTED]");
+    assert_eq!(stored.output["value"], 2);
     handle.abort();
 }

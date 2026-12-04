@@ -6,7 +6,7 @@ An open-source, general-purpose durable execution engine written in Rust for dis
 
 ## Implementation
 
-Current milestone: **Phase 0–9** — the full V1 implementation plan: core semantics, SQLite + PostgreSQL stores, CLI, HTTP/worker protocol, Rust/TypeScript clients, run inspector, workload contracts/deploy impact, execution trees/state/budgets, and hardening.
+Current milestone: **Phase 0–9** — the full V1 implementation plan plus hardening: core semantics, SQLite + PostgreSQL stores, CLI, HTTP/worker protocol, Rust/TypeScript clients, run inspector, workload contracts/deploy impact, execution trees/state/budgets, signed workers, tenant payload redaction/encryption, TLS, OTel export, and approval reminders.
 
 - Linear: [KasiTek Execution Engine — V1 Implementation](https://linear.app/kasitek/project/kasitek-execution-engine-v1-implementation-08231f027ab2)
 - Stash note: `e74a2d2f-2e27-4a06-8472-25f9bdacada9`
@@ -31,6 +31,13 @@ ENGINE_ADDR=127.0.0.1:8080 ENGINE_DB=engine.sqlite \
 # PostgreSQL (takes precedence over ENGINE_DB)
 DATABASE_URL=postgres://user:pass@127.0.0.1:5432/engine \
   ENGINE_AUTH_TOKEN=dev-token ENGINE_TENANT_ID=default \
+  ENGINE_WORKER_SECRET=worker-secret \
+  ENGINE_TENANT_KEY=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff \
+  cargo run -p engine-server
+
+# TLS and OTLP export
+ENGINE_TLS_CERT=/path/cert.pem ENGINE_TLS_KEY=/path/key.pem \
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 \
   cargo run -p engine-server
 
 # PostgreSQL conformance tests
