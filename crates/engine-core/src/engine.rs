@@ -3,11 +3,17 @@
 use crate::clock::Clock;
 use crate::store::Store;
 use engine_contracts::{
-    DeployImpact, EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId,
+    Budget, DeployImpact, EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId,
     FailureOutcome, ImpactExecution, JsonValue, Lease, SignalOutcome, StepCommitOutcome, StepKey,
     StepKind, StepRecord, SubmitExecution, SuspendOutcome, WaitId, WaitKind, WaitResolution,
     WorkerId, WorkloadContract,
 };
+use std::collections::BTreeMap;
+
+/// Maximum execution-tree depth.
+pub const MAX_EXECUTION_DEPTH: u32 = 8;
+/// Maximum direct children per execution.
+pub const MAX_CHILDREN: usize = 16;
 
 /// Command and query facade used by the CLI, server, and embedded hosts.
 pub struct Engine<S: Store> {
@@ -334,25 +340,41 @@ impl<S: Store> Engine<S> {
         id: &ExecutionId,
         reason: impl Into<String>,
     ) -> Result<Execution, EngineError> {
-        let now = self.clock.now();
         let reason = reason.into();
-        let reason_for_event = reason.clone();
+        self.cancel_one(id, &reason).await?;
+
+        let mut stack = vec![id.clone()];
+        while let Some(parent) = stack.pop() {
+            for child in self.children(&parent).await? {
+                if child.is_terminal() {
+                    continue;
+                }
+                let child_id = child.id;
+                self.cancel_one(&child_id, &reason).await?;
+                stack.push(child_id);
+            }
+        }
+        self.get(id).await
+    }
+
+    async fn cancel_one(&mut self, id: &ExecutionId, reason: &str) -> Result<(), EngineError> {
+        let now = self.clock.now();
         let (_, events) = self
             .store
             .update(id, |execution| {
-                execution.cancel(reason.clone(), now)?;
+                execution.cancel(reason.to_owned(), now)?;
                 Ok((
                     (),
                     vec![ExecutionEvent::Cancelled {
                         execution_id: id.clone(),
-                        reason: reason_for_event.clone(),
+                        reason: reason.to_owned(),
                         at: now,
                     }],
                 ))
             })
             .await?;
         self.events.extend(events);
-        self.get(id).await
+        Ok(())
     }
 
     pub async fn pause(&mut self, id: &ExecutionId) -> Result<Execution, EngineError> {
@@ -408,6 +430,139 @@ impl<S: Store> Engine<S> {
         version: &str,
     ) -> Result<Option<WorkloadContract>, EngineError> {
         self.store.get_contract(workload, version).await
+    }
+
+    /// Submit a child execution under `parent_id`.
+    pub async fn submit_child(
+        &mut self,
+        parent_id: &ExecutionId,
+        command: SubmitExecution,
+    ) -> Result<Execution, EngineError> {
+        let parent = self.get(parent_id).await?;
+        if parent.is_terminal() {
+            return Err(EngineError::Conflict("parent is terminal".into()));
+        }
+        if self.children(parent_id).await?.len() >= MAX_CHILDREN {
+            return Err(EngineError::Conflict(format!(
+                "maximum children per execution ({MAX_CHILDREN}) exceeded"
+            )));
+        }
+        let now = self.clock.now();
+        let mut execution = Execution::accept(command, now)?;
+        execution.attach_parent(&parent, MAX_EXECUTION_DEPTH, now)?;
+        let ready_event = execution.mark_ready(now)?;
+        let events = vec![
+            ExecutionEvent::Accepted {
+                execution_id: execution.id.clone(),
+                at: now,
+            },
+            ready_event,
+        ];
+        self.store.insert(execution.clone(), events.clone()).await?;
+        self.events.extend(events);
+        Ok(execution)
+    }
+
+    /// Direct children of an execution.
+    pub async fn children(&self, parent_id: &ExecutionId) -> Result<Vec<Execution>, EngineError> {
+        Ok(self
+            .store
+            .list()
+            .await?
+            .into_iter()
+            .filter(|execution| execution.parent_id.as_ref() == Some(parent_id))
+            .collect())
+    }
+
+    /// Set the execution budget.
+    pub async fn set_budget(
+        &mut self,
+        id: &ExecutionId,
+        budget: Budget,
+    ) -> Result<Execution, EngineError> {
+        let now = self.clock.now();
+        self.store
+            .update(id, |execution| {
+                execution.set_budget(budget.clone(), now)?;
+                Ok(((), Vec::new()))
+            })
+            .await?;
+        self.get(id).await
+    }
+
+    /// Add token/cost usage and emit a budget event when the cap is crossed.
+    pub async fn charge(
+        &mut self,
+        lease: &Lease,
+        tokens: u64,
+        cost_micros: u64,
+    ) -> Result<Execution, EngineError> {
+        let now = self.clock.now();
+        let (_, events) = self
+            .store
+            .update(&lease.execution_id, |execution| {
+                let exceeded = execution.charge(lease, tokens, cost_micros, now)?;
+                let events = if exceeded {
+                    vec![ExecutionEvent::BudgetExceeded {
+                        execution_id: lease.execution_id.clone(),
+                        tokens: execution.usage.tokens,
+                        cost_micros: execution.usage.cost_micros,
+                        at: now,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                Ok(((), events))
+            })
+            .await?;
+        self.events.extend(events);
+        self.get(&lease.execution_id).await
+    }
+
+    /// Set one keyed state value under the worker lease.
+    pub async fn set_state(
+        &mut self,
+        lease: &Lease,
+        key: impl Into<String>,
+        value: JsonValue,
+    ) -> Result<Execution, EngineError> {
+        let now = self.clock.now();
+        let key = key.into();
+        let (event, _) = self
+            .store
+            .update(&lease.execution_id, |execution| {
+                let event = execution.set_state(lease, key.clone(), value.clone(), now)?;
+                Ok((event.clone(), vec![event]))
+            })
+            .await?;
+        self.events.push(event);
+        self.get(&lease.execution_id).await
+    }
+
+    /// Delete one keyed state value under the worker lease.
+    pub async fn delete_state(
+        &mut self,
+        lease: &Lease,
+        key: &str,
+    ) -> Result<Execution, EngineError> {
+        let now = self.clock.now();
+        let (event, _) = self
+            .store
+            .update(&lease.execution_id, |execution| {
+                let event = execution.delete_state(lease, key, now)?;
+                Ok((event.clone(), vec![event]))
+            })
+            .await?;
+        self.events.push(event);
+        self.get(&lease.execution_id).await
+    }
+
+    /// Read all keyed state for an execution.
+    pub async fn state(
+        &self,
+        id: &ExecutionId,
+    ) -> Result<BTreeMap<String, JsonValue>, EngineError> {
+        Ok(self.get(id).await?.state)
     }
 
     /// Re-pin a paused execution to a new workload version before resuming it.

@@ -14,6 +14,7 @@ Use short numbered architecture decision records (ADRs). Status: proposed, accep
 - [0006: PostgreSQL store and concurrent leasing](0006-postgres-store.md)
 - [0007: Run inspector UI](0007-run-inspector-ui.md)
 - [0008: Workload contracts and deploy impact](0008-workload-contracts-and-deploy-impact.md)
+- [0009: Agent-native primitives](0009-agent-primitives.md)
 
 ## Template
 
