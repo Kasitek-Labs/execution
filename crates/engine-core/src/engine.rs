@@ -195,6 +195,7 @@ impl<S: Store> Engine<S> {
         self.events.extend(events);
         let execution = self.get(&lease.execution_id).await?;
         self.release_parent(&execution).await?;
+        self.resolve_parent_child_wait(&execution).await?;
         Ok(execution)
     }
 
@@ -236,6 +237,7 @@ impl<S: Store> Engine<S> {
             }
         };
         self.release_parent(&execution).await?;
+        self.resolve_parent_child_wait(&execution).await?;
         Ok(execution)
     }
 
@@ -380,6 +382,65 @@ impl<S: Store> Engine<S> {
         self.events.extend(events);
         let execution = self.get(id).await?;
         self.release_parent(&execution).await?;
+        self.resolve_parent_child_wait(&execution).await?;
+        Ok(())
+    }
+
+    async fn resolve_parent_child_wait(&mut self, child: &Execution) -> Result<(), EngineError> {
+        let Some(parent_id) = child.parent_id.clone() else {
+            return Ok(());
+        };
+        if !child.status.is_terminal() {
+            return Ok(());
+        }
+        let child_id = child.id.clone();
+        let result = match child.status {
+            engine_contracts::ExecutionStatus::Completed => {
+                child.result.clone().unwrap_or(serde_json::Value::Null)
+            }
+            engine_contracts::ExecutionStatus::Failed => serde_json::json!({
+                "status": "failed",
+                "error": child.last_error,
+            }),
+            engine_contracts::ExecutionStatus::Cancelled => serde_json::json!({
+                "status": "cancelled",
+                "reason": child.cancel_reason,
+            }),
+            _ => return Ok(()),
+        };
+        let now = self.clock.now();
+        let (_, events) = self
+            .store
+            .update(&parent_id, |parent| {
+                let Some(wait) = parent.wait.clone() else {
+                    return Ok(((), Vec::new()));
+                };
+                let matches_child = matches!(
+                    &wait.kind,
+                    WaitKind::Child { execution_id } if execution_id == &child_id
+                );
+                if !matches_child {
+                    return Ok(((), Vec::new()));
+                }
+                let step = parent.resolve_wait(
+                    &wait.id,
+                    WaitResolution::ChildCompleted {
+                        result: result.clone(),
+                    },
+                    now,
+                )?;
+                Ok((
+                    (),
+                    vec![ExecutionEvent::WaitResolved {
+                        execution_id: parent.id.clone(),
+                        wait_id: wait.id,
+                        op_id: step.key,
+                        at: now,
+                    }],
+                ))
+            })
+            .await?;
+        self.events.extend(events);
         Ok(())
     }
 

@@ -1,5 +1,6 @@
 use engine_contracts::{
-    Budget, Execution, ExecutionId, ExecutionStatus, RetryPolicy, SubmitExecution, WorkloadRef,
+    Budget, Execution, ExecutionId, ExecutionStatus, RetryPolicy, SubmitExecution, WaitKind,
+    WorkloadRef,
 };
 use engine_core::Sim;
 use serde_json::json;
@@ -19,6 +20,7 @@ fn command(id: &str) -> SubmitExecution {
 async fn child_tree_records_parent_depth_and_cancels_descendants() {
     let mut sim = Sim::new();
     let parent = sim.submit("parent", "agent", json!({})).await;
+    sim.clock.advance(1);
     let child = sim
         .engine
         .submit_child(&parent.id, command("child"))
@@ -194,4 +196,82 @@ async fn submit_carries_budget_into_the_execution() {
     let execution = sim.engine.submit(submit).await.expect("submit");
     assert_eq!(execution.budget.max_tokens, Some(100));
     assert_eq!(execution.budget.max_cost_micros, Some(2_500_000));
+}
+
+#[tokio::test]
+async fn child_completion_resolves_parent_child_wait() {
+    let mut sim = Sim::new();
+    let parent = sim.submit("parent", "agent", json!({})).await;
+    sim.clock.advance(1);
+    let child = sim
+        .engine
+        .submit_child(&parent.id, command("child"))
+        .await
+        .expect("child");
+    let parent_lease = sim.lease().await;
+    let outcome = sim
+        .suspend(
+            &parent_lease,
+            "child-wait",
+            WaitKind::Child {
+                execution_id: child.id.clone(),
+            },
+        )
+        .await;
+    assert!(matches!(
+        outcome,
+        engine_contracts::SuspendOutcome::Waiting(_)
+    ));
+    assert_eq!(sim.get(&parent.id).await.status, ExecutionStatus::Waiting);
+
+    let child_lease = sim.lease().await;
+    sim.commit(&child_lease, "child-step", json!({ "ok": true }))
+        .await;
+    sim.complete(&child_lease, json!({ "answer": 42 })).await;
+
+    let parent_after = sim.get(&parent.id).await;
+    assert_eq!(parent_after.status, ExecutionStatus::Ready);
+    let step = sim
+        .get_step(&parent.id, "child-wait")
+        .await
+        .expect("child wait step");
+    assert_eq!(step.output["result"]["answer"], 42);
+
+    let parent_lease = sim.lease().await;
+    sim.complete(&parent_lease, json!({ "done": true })).await;
+}
+
+#[tokio::test]
+async fn child_failure_resolves_parent_child_wait() {
+    let mut sim = Sim::new();
+    let parent = sim.submit("parent", "agent", json!({})).await;
+    sim.clock.advance(1);
+    let child = sim
+        .engine
+        .submit_child(&parent.id, command("child"))
+        .await
+        .expect("child");
+    let parent_lease = sim.lease().await;
+    let _ = sim
+        .suspend(
+            &parent_lease,
+            "child-wait",
+            WaitKind::Child {
+                execution_id: child.id.clone(),
+            },
+        )
+        .await;
+    let child_lease = sim.lease().await;
+    sim.fail(
+        &child_lease,
+        engine_contracts::ExecutionError::terminal("CHILD_FAILED", "child failed"),
+    )
+    .await;
+    let parent = sim.get(&parent.id).await;
+    assert_eq!(parent.status, ExecutionStatus::Ready);
+    let step = sim
+        .get_step(&parent.id, "child-wait")
+        .await
+        .expect("child wait step");
+    assert_eq!(step.output["result"]["status"], "failed");
 }
