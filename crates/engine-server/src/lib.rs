@@ -12,8 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use engine_contracts::{
-    EngineError, Execution, ExecutionError, ExecutionId, JsonValue, Lease, StepKey, StepKind,
-    SubmitExecution, WaitId, WaitKind, WaitResolution, WorkerId,
+    EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue, Lease, StepKey,
+    StepKind, SubmitExecution, WaitId, WaitKind, WaitResolution, WorkerId,
 };
 use engine_core::Engine;
 use engine_store_sqlite::SqliteStore;
@@ -68,6 +68,7 @@ pub fn app(state: AppState) -> Router {
         .route("/openapi.json", get(openapi))
         .route("/v1/executions", post(submit).get(list_executions))
         .route("/v1/executions/:id", get(get_execution))
+        .route("/v1/executions/:id/steps/:key", get(get_step))
         .route("/v1/executions/:id/cancel", post(cancel))
         .route("/v1/executions/:id/pause", post(pause))
         .route("/v1/executions/:id/resume", post(resume))
@@ -83,6 +84,7 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/worker/complete", post(worker_complete))
         .route("/v1/worker/fail", post(worker_fail))
         .route("/v1/worker/suspend", post(worker_suspend))
+        .route("/v1/admin/tick", post(admin_tick))
         .layer(middleware::from_fn(request_id))
         .with_state(state)
 }
@@ -151,6 +153,19 @@ async fn get_execution(
     authorize(&state, &headers)?;
     let engine = state.engine.lock().await;
     Ok(Json(engine.get(&ExecutionId::from(id.as_str()))?))
+}
+
+async fn get_step(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, key)): Path<(String, String)>,
+) -> Result<Json<Option<engine_contracts::StepRecord>>, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = state.engine.lock().await;
+    Ok(Json(engine.get_step(
+        &ExecutionId::from(id.as_str()),
+        &StepKey::from(key),
+    )?))
 }
 
 async fn cancel(
@@ -301,6 +316,15 @@ async fn worker_suspend(
         request.op_id,
         request.wait,
     )?))
+}
+
+async fn admin_tick(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<ExecutionEvent>>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.tick()?))
 }
 
 fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
