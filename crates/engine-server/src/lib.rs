@@ -4,7 +4,7 @@
 //! explicit `x-tenant-id` header. Executions, worker leases, and events all go
 //! through the same engine instance and SQLite store.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -23,9 +23,11 @@ use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
+use tower::limit::ConcurrencyLimitLayer;
 
 /// Store selected by the server binary.
 pub enum ServerStore {
@@ -39,6 +41,19 @@ impl ServerStore {
         match self {
             Self::Sqlite(store) => store.events(id),
             Self::Postgres(store) => store.events(id).await,
+        }
+    }
+
+    /// Purge terminal executions older than `before`.
+    pub async fn purge_terminal_before(
+        &self,
+        before: engine_contracts::Timestamp,
+    ) -> Result<u64, EngineError> {
+        match self {
+            Self::Sqlite(store) => store
+                .purge_terminal_before(before)
+                .map(|count| u64::try_from(count).unwrap_or(u64::MAX)),
+            Self::Postgres(store) => store.purge_terminal_before(before).await,
         }
     }
 }
@@ -141,11 +156,36 @@ impl Default for ServerConfig {
     }
 }
 
+/// Process-local counters exposed at `/metrics`.
+#[derive(Debug, Default)]
+pub struct Metrics {
+    pub http_requests: AtomicU64,
+    pub executions: AtomicU64,
+    pub steps: AtomicU64,
+    pub leases: AtomicU64,
+}
+
+struct RateWindow {
+    started: Instant,
+    count: u64,
+}
+
+impl Default for RateWindow {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            count: 0,
+        }
+    }
+}
+
 /// Shared server state.
 #[derive(Clone)]
 pub struct AppState {
     pub engine: Arc<Mutex<Engine<ServerStore>>>,
     pub config: ServerConfig,
+    pub metrics: Arc<Metrics>,
+    rate: Arc<StdMutex<RateWindow>>,
 }
 
 impl AppState {
@@ -154,15 +194,19 @@ impl AppState {
         Self {
             engine: Arc::new(Mutex::new(engine)),
             config,
+            metrics: Arc::new(Metrics::default()),
+            rate: Arc::new(StdMutex::new(RateWindow::default())),
         }
     }
 }
 
 /// Build the router.
 pub fn app(state: AppState) -> Router {
+    let metrics_state = state.clone();
     Router::new()
         .route("/health", get(health))
         .route("/ready", get(ready))
+        .route("/metrics", get(metrics))
         .route("/openapi.json", get(openapi))
         .route("/", get(ui))
         .route("/ui", get(ui))
@@ -202,7 +246,14 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/worker/state/delete", post(worker_delete_state))
         .route("/v1/worker/usage", post(worker_charge))
         .route("/v1/admin/tick", post(admin_tick))
+        .route("/v1/admin/purge", post(admin_purge))
         .layer(middleware::from_fn(request_id))
+        .layer(middleware::from_fn_with_state(
+            metrics_state,
+            metrics_middleware,
+        ))
+        .layer(ConcurrencyLimitLayer::new(64))
+        .layer(DefaultBodyLimit::max(1_048_576))
         .with_state(state)
 }
 
@@ -226,6 +277,28 @@ pub async fn shutdown_signal() {
 
 async fn health() -> StatusCode {
     StatusCode::OK
+}
+
+async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
+    let body = format!(
+        "# HELP engine_http_requests_total HTTP requests handled\n\
+         # TYPE engine_http_requests_total counter\n\
+         engine_http_requests_total {}\n\
+         # HELP engine_executions_total Executions submitted\n\
+         # TYPE engine_executions_total counter\n\
+         engine_executions_total {}\n\
+         # HELP engine_steps_total Steps committed\n\
+         # TYPE engine_steps_total counter\n\
+         engine_steps_total {}\n\
+         # HELP engine_leases_total Worker leases granted\n\
+         # TYPE engine_leases_total counter\n\
+         engine_leases_total {}\n",
+        state.metrics.http_requests.load(Ordering::Relaxed),
+        state.metrics.executions.load(Ordering::Relaxed),
+        state.metrics.steps.load(Ordering::Relaxed),
+        state.metrics.leases.load(Ordering::Relaxed),
+    );
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 
 async fn ready(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
@@ -274,6 +347,7 @@ async fn submit(
     Json(command): Json<SubmitExecution>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
+    state.metrics.executions.fetch_add(1, Ordering::Relaxed);
     let mut engine = state.engine.lock().await;
     Ok(Json(engine.submit(command).await?))
 }
@@ -478,6 +552,7 @@ async fn submit_child(
     Json(command): Json<SubmitExecution>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
+    state.metrics.executions.fetch_add(1, Ordering::Relaxed);
     let mut engine = state.engine.lock().await;
     Ok(Json(
         engine
@@ -570,9 +645,11 @@ async fn worker_lease(
 ) -> Result<Json<Option<Lease>>, ApiError> {
     authorize(&state, &headers)?;
     let mut engine = state.engine.lock().await;
-    Ok(Json(
-        engine.lease(request.worker_id, request.lease_ms).await?,
-    ))
+    let lease = engine.lease(request.worker_id, request.lease_ms).await?;
+    if lease.is_some() {
+        state.metrics.leases.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(Json(lease))
 }
 
 async fn worker_heartbeat(
@@ -593,6 +670,7 @@ async fn worker_commit(
     Json(request): Json<CommitStepRequest>,
 ) -> Result<Json<engine_contracts::StepRecord>, ApiError> {
     authorize(&state, &headers)?;
+    state.metrics.steps.fetch_add(1, Ordering::Relaxed);
     let mut engine = state.engine.lock().await;
     Ok(Json(
         engine
@@ -650,6 +728,20 @@ async fn admin_tick(
     Ok(Json(engine.tick().await?))
 }
 
+async fn admin_purge(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<PurgeRequest>,
+) -> Result<Json<PurgeResponse>, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = state.engine.lock().await;
+    let purged = engine
+        .store()
+        .purge_terminal_before(engine_contracts::Timestamp::from_millis(request.before))
+        .await?;
+    Ok(Json(PurgeResponse { purged }))
+}
+
 fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
     if let Some(expected) = state.config.auth_token.as_deref() {
         let provided = headers
@@ -668,12 +760,41 @@ fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
             return Err(ApiError::forbidden("tenant mismatch"));
         }
     }
+    check_rate(state)?;
+    Ok(())
+}
+
+fn check_rate(state: &AppState) -> Result<(), ApiError> {
+    let mut window = state
+        .rate
+        .lock()
+        .map_err(|_| ApiError::internal("rate limiter unavailable"))?;
+    if window.started.elapsed() >= Duration::from_secs(60) {
+        *window = RateWindow::default();
+    }
+    if window.count >= 600 {
+        return Err(ApiError::too_many_requests(
+            "process request rate limit exceeded",
+        ));
+    }
+    window.count += 1;
     Ok(())
 }
 
 static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+async fn metrics_middleware(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    state.metrics.http_requests.fetch_add(1, Ordering::Relaxed);
+    next.run(request).await
+}
+
 async fn request_id(request: axum::extract::Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
     let request_id = request
         .headers()
         .get("x-request-id")
@@ -684,6 +805,13 @@ async fn request_id(request: axum::extract::Request, next: Next) -> Response {
     if let Ok(value) = HeaderValue::from_str(&request_id) {
         response.headers_mut().insert("x-request-id", value);
     }
+    tracing::info!(
+        method = %method,
+        path = %path,
+        status = response.status().as_u16(),
+        request_id = %request_id,
+        "http_request"
+    );
     response
 }
 
@@ -723,6 +851,24 @@ impl ApiError {
         Self {
             status: StatusCode::FORBIDDEN,
             code: "FORBIDDEN",
+            message: message.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "INTERNAL",
+            message: message.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn too_many_requests(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "RATE_LIMITED",
             message: message.into(),
         }
     }
@@ -856,4 +1002,14 @@ struct UsageRequest {
     lease: Lease,
     tokens: u64,
     cost_micros: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct PurgeRequest {
+    before: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct PurgeResponse {
+    purged: u64,
 }

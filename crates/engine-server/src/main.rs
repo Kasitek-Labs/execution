@@ -13,6 +13,11 @@ use engine_store_sqlite::SqliteStore;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .json()
+        .try_init();
+
     let addr = std::env::var("ENGINE_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_owned());
     let db = std::env::var("ENGINE_DB").unwrap_or_else(|_| "engine.sqlite".to_owned());
     let auth_token = std::env::var("ENGINE_AUTH_TOKEN").ok();

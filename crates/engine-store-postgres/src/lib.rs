@@ -460,21 +460,21 @@ async fn save_execution(
         .map_err(sql_error)?;
     let mut signal_sequence = 0_i64;
     for (name, queue) in &execution.pending_signals {
-        for payload in queue {
+        for (offset, payload) in queue.iter().enumerate() {
             let payload_json = serde_json::to_string(payload).map_err(json_error)?;
             sqlx::query(
                 "INSERT INTO signals (execution_id, sequence, name, payload_json)
                  VALUES ($1, $2, $3, $4)",
             )
             .bind(execution.id.as_str())
-            .bind(signal_sequence)
+            .bind(signal_sequence + i64::try_from(offset).unwrap_or(i64::MAX))
             .bind(name)
             .bind(payload_json)
             .execute(&mut **tx)
             .await
             .map_err(sql_error)?;
-            signal_sequence += 1;
         }
+        signal_sequence += i64::try_from(queue.len()).unwrap_or(i64::MAX);
     }
 
     if let Some(key) = execution.idempotency_key.as_deref() {
@@ -500,27 +500,26 @@ async fn save_execution(
         }
     }
 
-    let mut next_sequence: i64 = sqlx::query_scalar(
+    let next_sequence: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(sequence), 0) + 1 FROM events WHERE execution_id = $1",
     )
     .bind(execution.id.as_str())
     .fetch_one(&mut **tx)
     .await
     .map_err(sql_error)?;
-    for event in events {
+    for (offset, event) in events.iter().enumerate() {
         let event_json = serde_json::to_string(event).map_err(json_error)?;
         sqlx::query(
             "INSERT INTO events (execution_id, sequence, at, event_json)
              VALUES ($1, $2, $3, $4)",
         )
         .bind(execution.id.as_str())
-        .bind(next_sequence)
+        .bind(next_sequence + i64::try_from(offset).unwrap_or(i64::MAX))
         .bind(timestamp_i64(event_at(event)))
         .bind(event_json)
         .execute(&mut **tx)
         .await
         .map_err(sql_error)?;
-        next_sequence += 1;
     }
 
     Ok(())
