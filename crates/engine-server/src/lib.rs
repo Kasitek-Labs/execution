@@ -12,9 +12,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use engine_contracts::{
-    DeployImpact, EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue,
-    Lease, StepContract, StepKey, StepKind, SubmitExecution, WaitId, WaitKind, WaitResolution,
-    WorkerId, WorkloadContract,
+    Budget, DeployImpact, EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId,
+    JsonValue, Lease, StepContract, StepKey, StepKind, SubmitExecution, WaitId, WaitKind,
+    WaitResolution, WorkerId, WorkloadContract,
 };
 use engine_core::{Engine, Store};
 use engine_store_postgres::PgStore;
@@ -177,6 +177,12 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/executions/:id/signals", post(signal))
         .route("/v1/executions/:id/events", get(events))
         .route(
+            "/v1/executions/:id/children",
+            post(submit_child).get(children),
+        )
+        .route("/v1/executions/:id/budget", post(set_budget))
+        .route("/v1/executions/:id/state", get(get_state))
+        .route(
             "/v1/executions/:id/waits/:wait_id/resolve",
             post(resolve_wait),
         )
@@ -192,6 +198,9 @@ pub fn app(state: AppState) -> Router {
         .route("/v1/worker/complete", post(worker_complete))
         .route("/v1/worker/fail", post(worker_fail))
         .route("/v1/worker/suspend", post(worker_suspend))
+        .route("/v1/worker/state", post(worker_set_state))
+        .route("/v1/worker/state/delete", post(worker_delete_state))
+        .route("/v1/worker/usage", post(worker_charge))
         .route("/v1/admin/tick", post(admin_tick))
         .layer(middleware::from_fn(request_id))
         .with_state(state)
@@ -360,6 +369,7 @@ async fn events(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
+    Query(query): Query<EventsQuery>,
 ) -> Result<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>, ApiError> {
     authorize(&state, &headers)?;
     let events = {
@@ -369,10 +379,20 @@ async fn events(
             .events(&ExecutionId::from(id.as_str()))
             .await?
     };
-    let stream = stream::iter(events.into_iter().map(|event| {
-        let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_owned());
-        Ok(Event::default().event("execution").data(data))
-    }));
+    let after = query.after.unwrap_or(0);
+    let stream = stream::iter(
+        events
+            .into_iter()
+            .enumerate()
+            .skip(after)
+            .map(|(index, event)| {
+                let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_owned());
+                Ok(Event::default()
+                    .id((index + 1).to_string())
+                    .event("execution")
+                    .data(data))
+            }),
+    );
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
@@ -448,6 +468,98 @@ async fn impact(
     let engine = state.engine.lock().await;
     Ok(Json(
         engine.deploy_impact(&name, &query.from, &query.to).await?,
+    ))
+}
+
+async fn submit_child(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(command): Json<SubmitExecution>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(
+        engine
+            .submit_child(&ExecutionId::from(id.as_str()), command)
+            .await?,
+    ))
+}
+
+async fn children(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<Execution>>, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = state.engine.lock().await;
+    Ok(Json(
+        engine.children(&ExecutionId::from(id.as_str())).await?,
+    ))
+}
+
+async fn set_budget(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(budget): Json<Budget>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(
+        engine
+            .set_budget(&ExecutionId::from(id.as_str()), budget)
+            .await?,
+    ))
+}
+
+async fn get_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<std::collections::BTreeMap<String, JsonValue>>, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = state.engine.lock().await;
+    Ok(Json(engine.state(&ExecutionId::from(id.as_str())).await?))
+}
+
+async fn worker_set_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<StateRequest>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(
+        engine
+            .set_state(&request.lease, request.key, request.value)
+            .await?,
+    ))
+}
+
+async fn worker_delete_state(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<StateDeleteRequest>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(
+        engine.delete_state(&request.lease, &request.key).await?,
+    ))
+}
+
+async fn worker_charge(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<UsageRequest>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(
+        engine
+            .charge(&request.lease, request.tokens, request.cost_micros)
+            .await?,
     ))
 }
 
@@ -719,4 +831,29 @@ struct ContractRequest {
 struct ImpactQuery {
     from: String,
     to: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct EventsQuery {
+    after: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StateRequest {
+    lease: Lease,
+    key: String,
+    value: JsonValue,
+}
+
+#[derive(Debug, Deserialize)]
+struct StateDeleteRequest {
+    lease: Lease,
+    key: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageRequest {
+    lease: Lease,
+    tokens: u64,
+    cost_micros: u64,
 }

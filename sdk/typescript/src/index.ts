@@ -8,6 +8,7 @@ export type { DurableExecutionAdapterOptions } from "./adapter.js";
 export type {
   ApprovalDecision,
   ApprovalRequest,
+  Budget,
   Execution,
   ExecutionAdapter,
   ExecutionStepContext,
@@ -17,6 +18,7 @@ export type {
   StepRecord,
   SubmitExecution,
   SuspendOutcome,
+  Usage,
   WaitKind,
   WaitResolution,
 } from "./types.js";
