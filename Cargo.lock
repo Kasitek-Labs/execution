@@ -453,6 +453,7 @@ dependencies = [
  "engine-store-postgres",
  "engine-store-sqlite",
  "futures-util",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",
