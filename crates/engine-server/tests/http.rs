@@ -211,3 +211,24 @@ async fn http_two_workers_race_for_one_execution() {
     tokio::time::sleep(Duration::from_millis(10)).await;
     handle.abort();
 }
+
+#[tokio::test]
+async fn ui_and_assets_are_served() {
+    let (base_url, handle) = start_server().await;
+    let html = reqwest::get(format!("{base_url}/ui")).await.expect("ui");
+    assert_eq!(html.status(), 200);
+    let html = html.text().await.expect("html");
+    assert!(html.contains("Run inspector"));
+
+    let javascript = reqwest::get(format!("{base_url}/ui/app.js"))
+        .await
+        .expect("javascript");
+    assert_eq!(javascript.status(), 200);
+    assert!(javascript.text().await.expect("js").contains("loadRuns"));
+
+    let css = reqwest::get(format!("{base_url}/ui/styles.css"))
+        .await
+        .expect("css");
+    assert_eq!(css.status(), 200);
+    handle.abort();
+}

@@ -145,6 +145,10 @@ pub fn app(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/ready", get(ready))
         .route("/openapi.json", get(openapi))
+        .route("/", get(ui))
+        .route("/ui", get(ui))
+        .route("/ui/app.js", get(ui_app))
+        .route("/ui/styles.css", get(ui_css))
         .route("/v1/executions", post(submit).get(list_executions))
         .route("/v1/executions/:id", get(get_execution))
         .route("/v1/executions/:id/steps/:key", get(get_step))
@@ -203,6 +207,30 @@ async fn openapi() -> impl IntoResponse {
     (
         [(header::CONTENT_TYPE, "application/json")],
         include_str!("../openapi.json"),
+    )
+}
+
+async fn ui() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        include_str!("../ui/index.html"),
+    )
+}
+
+async fn ui_app() -> impl IntoResponse {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        include_str!("../ui/app.js"),
+    )
+}
+
+async fn ui_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("../ui/styles.css"),
     )
 }
 
