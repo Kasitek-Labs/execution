@@ -11,6 +11,7 @@ fn command(id: &str) -> SubmitExecution {
         input: json!({}),
         idempotency_key: None,
         retry_policy: RetryPolicy::default(),
+        budget: engine_contracts::Budget::default(),
     }
 }
 
@@ -180,4 +181,17 @@ async fn child_budget_reservation_is_atomic_and_rolls_up() {
     let parent = sim.get(&parent.id).await;
     assert_eq!(parent.usage.tokens, 4, "child usage rolls up");
     assert_eq!(parent.reserved_tokens, 0, "reservation released");
+}
+
+#[tokio::test]
+async fn submit_carries_budget_into_the_execution() {
+    let mut sim = Sim::new();
+    let mut submit = command("budgeted");
+    submit.budget = Budget {
+        max_tokens: Some(100),
+        max_cost_micros: Some(2_500_000),
+    };
+    let execution = sim.engine.submit(submit).await.expect("submit");
+    assert_eq!(execution.budget.max_tokens, Some(100));
+    assert_eq!(execution.budget.max_cost_micros, Some(2_500_000));
 }

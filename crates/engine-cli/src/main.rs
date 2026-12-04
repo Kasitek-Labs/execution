@@ -167,6 +167,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         max_attempts: args.max_attempts,
                         ..RetryPolicy::default()
                     },
+                    budget: engine_contracts::Budget::default(),
                 })
                 .await?;
             serde_json::to_value(execution)?
