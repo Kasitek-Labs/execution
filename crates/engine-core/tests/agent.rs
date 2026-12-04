@@ -124,3 +124,60 @@ async fn children_are_listed() {
     assert_eq!(children.len(), 1);
     assert_eq!(children[0].parent_id, Some(parent.id));
 }
+
+#[tokio::test]
+async fn child_budget_reservation_is_atomic_and_rolls_up() {
+    let mut sim = Sim::new();
+    let parent = sim.submit("parent", "agent", json!({})).await;
+    sim.engine
+        .set_budget(
+            &parent.id,
+            Budget {
+                max_tokens: Some(10),
+                max_cost_micros: None,
+            },
+        )
+        .await
+        .expect("budget");
+    let _child = sim
+        .engine
+        .submit_child_with_budget(
+            &parent.id,
+            command("child"),
+            Budget {
+                max_tokens: Some(6),
+                max_cost_micros: None,
+            },
+        )
+        .await
+        .expect("reserved child");
+    assert_eq!(
+        sim.get(&parent.id).await.reserved_tokens,
+        6,
+        "parent reservation"
+    );
+
+    let error = sim
+        .engine
+        .submit_child_with_budget(
+            &parent.id,
+            command("child-2"),
+            Budget {
+                max_tokens: Some(6),
+                max_cost_micros: None,
+            },
+        )
+        .await
+        .expect_err("over-reservation");
+    assert!(matches!(error, engine_contracts::EngineError::Conflict(_)));
+
+    let parent_lease = sim.lease().await;
+    sim.complete(&parent_lease, json!({})).await;
+    let child_lease = sim.lease().await;
+    sim.engine.charge(&child_lease, 4, 0).await.expect("charge");
+    sim.complete(&child_lease, json!({})).await;
+
+    let parent = sim.get(&parent.id).await;
+    assert_eq!(parent.usage.tokens, 4, "child usage rolls up");
+    assert_eq!(parent.reserved_tokens, 0, "reservation released");
+}
