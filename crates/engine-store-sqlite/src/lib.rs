@@ -66,7 +66,7 @@ impl SqliteStore {
     }
 
     /// Purge terminal executions updated before `before`. Returns the row count.
-    pub fn purge_terminal_before(&mut self, before: Timestamp) -> Result<usize, EngineError> {
+    pub fn purge_terminal_before(&self, before: Timestamp) -> Result<usize, EngineError> {
         let mut connection = self.connection.lock().map_err(lock_error)?;
         let tx = connection.transaction().map_err(store_error)?;
         let count: i64 = tx
