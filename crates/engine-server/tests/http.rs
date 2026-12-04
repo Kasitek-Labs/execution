@@ -7,7 +7,7 @@ use engine_core::{Engine, SystemClock};
 use engine_server::{app, AppState, ServerConfig, ServerStore};
 use engine_store_sqlite::SqliteStore;
 use serde_json::json;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 async fn start_server() -> (String, tokio::task::JoinHandle<()>) {
@@ -486,5 +486,30 @@ async fn payloads_are_redacted_and_encrypted_at_rest() {
         .expect("step");
     assert_eq!(stored.output["email"], "[REDACTED]");
     assert_eq!(stored.output["value"], 2);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn run_session_lease_long_polls_when_no_work_exists() {
+    let (base_url, handle) = start_server().await;
+    let started = Instant::now();
+    let response = reqwest::Client::new()
+        .post(format!("{base_url}/v1/worker/run-sessions/lease"))
+        .header("authorization", "Bearer test-token")
+        .header("x-tenant-id", "test-tenant")
+        .json(&json!({
+            "worker_id": "worker-1",
+            "lease_ms": 30_000,
+            "wait_ms": 400,
+        }))
+        .send()
+        .await
+        .expect("long poll");
+    assert_eq!(response.status(), 200);
+    assert!(started.elapsed() >= Duration::from_millis(350));
+    assert_eq!(
+        response.json::<serde_json::Value>().await.expect("json"),
+        serde_json::Value::Null
+    );
     handle.abort();
 }

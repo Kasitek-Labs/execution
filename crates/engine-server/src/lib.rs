@@ -796,12 +796,23 @@ async fn worker_run_session_lease(
 ) -> Result<Json<Option<Lease>>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/run-sessions/lease")?;
-    let mut engine = state.engine.lock().await;
-    let lease = engine.lease(request.worker_id, request.lease_ms).await?;
-    if lease.is_some() {
-        state.metrics.leases.fetch_add(1, Ordering::Relaxed);
+    let deadline = Instant::now() + Duration::from_millis(request.wait_ms.min(30_000));
+    loop {
+        let lease = {
+            let mut engine = state.engine.lock().await;
+            engine
+                .lease(request.worker_id.clone(), request.lease_ms)
+                .await?
+        };
+        if lease.is_some() {
+            state.metrics.leases.fetch_add(1, Ordering::Relaxed);
+            return Ok(Json(lease));
+        }
+        if request.wait_ms == 0 || Instant::now() >= deadline {
+            return Ok(Json(None));
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    Ok(Json(lease))
 }
 
 fn ensure_run(lease: &Lease, id: &str) -> Result<(), ApiError> {
@@ -1236,6 +1247,8 @@ struct SignalRequest {
 struct LeaseRequest {
     worker_id: WorkerId,
     lease_ms: u64,
+    #[serde(default)]
+    wait_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
