@@ -1,8 +1,8 @@
 use engine_contracts::{
-    EngineError, ExecutionId, ExecutionStatus, Lease, StepKey, StepKind, SubmitExecution,
-    Timestamp, WorkerId, WorkloadRef,
+    EngineError, ExecutionId, ExecutionStatus, Lease, StepContract, StepKey, StepKind,
+    SubmitExecution, Timestamp, WorkerId, WorkloadContract, WorkloadRef,
 };
-use engine_core::{Engine, ManualClock};
+use engine_core::{Engine, ManualClock, Store};
 use engine_store_sqlite::SqliteStore;
 use serde_json::json;
 use tempfile::tempdir;
@@ -203,4 +203,30 @@ async fn purge_removes_terminal_executions_and_events() {
         engine.get(&id).await,
         Err(EngineError::NotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn workload_contracts_survive_restart() {
+    let directory = tempdir().expect("tempdir");
+    let path = directory.path().join("engine.sqlite");
+    let contract = WorkloadContract::new(
+        "agent",
+        "v2",
+        vec![StepContract {
+            key: StepKey::from("step-a"),
+            kind: StepKind::from("model"),
+        }],
+    )
+    .expect("contract");
+    {
+        let mut store = SqliteStore::open(&path).expect("store");
+        store.put_contract(contract.clone()).await.expect("put");
+    }
+    let store = SqliteStore::open(&path).expect("reopen");
+    let loaded = store
+        .get_contract("agent", "v2")
+        .await
+        .expect("get")
+        .expect("contract");
+    assert_eq!(loaded, contract);
 }

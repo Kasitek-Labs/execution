@@ -207,13 +207,7 @@ function renderDetail() {
         return reason ? { reason } : null;
       }, "danger"),
     ),
-    el(
-      "div",
-      { class: "card" },
-      el("div", { class: "label", text: "Deploy impact" }),
-      el("div", { class: "value", text: `${liveSameVersion} live run(s) on this workload version` }),
-      el("p", { class: "muted", text: "Phase 7 adds shadow-replay and breakage analysis here." }),
-    ),
+    impactCard(detail, liveSameVersion),
     section("Wait", detail.wait ? el("pre", { text: json(detail.wait) }) : el("p", { class: "muted", text: "No active wait." })),
     section("Result", detail.result ? el("pre", { text: json(detail.result) }) : el("p", { class: "muted", text: "No result yet." })),
     section("Steps", stepsTable(steps)),
@@ -228,6 +222,80 @@ function card(label, value) {
     { class: "card" },
     el("div", { class: "label", text: label }),
     el("div", { class: "value", text: String(value) }),
+  );
+}
+
+function impactCard(detail, liveSameVersion) {
+  const target = el("input", { placeholder: "target version" });
+  const result = el("p", {
+    class: "muted",
+    text: "Enter a target version to run a structural shadow replay.",
+  });
+  const check = el("button", {
+    class: "secondary",
+    text: "Check impact",
+    onclick: async () => {
+      const version = target.value.trim();
+      if (!version) return;
+      try {
+        const impact = await api(
+          `/v1/workloads/${encodeURIComponent(detail.workload?.name ?? "")}/impact?from=${encodeURIComponent(detail.workload?.version ?? "")}&to=${encodeURIComponent(version)}`,
+        );
+        result.replaceChildren();
+        if (!impact.target_contract_found) {
+          result.append(el("span", { text: "No contract registered for the target version." }));
+          return;
+        }
+        result.append(
+          el("span", {
+            text: `${impact.breaking.length} breaking, ${impact.safe.length} safe`,
+          }),
+        );
+        if (impact.breaking.length) {
+          const list = el("ul");
+          for (const item of impact.breaking) {
+            list.append(
+              el("li", {
+                text: `${item.execution_id} — missing: ${(item.missing_steps ?? []).join(", ") || "none"}; changed: ${(item.changed_steps ?? []).join(", ") || "none"}`,
+              }),
+            );
+          }
+          result.append(list);
+        }
+      } catch (error) {
+        result.textContent = String(error);
+      }
+    },
+  });
+  const pin = detail.paused
+    ? el("button", {
+        class: "secondary",
+        text: "Pin version",
+        onclick: async () => {
+          const version = prompt("New workload version", detail.workload?.version ?? "");
+          if (!version) return;
+          try {
+            await api(`/v1/executions/${encodeURIComponent(detail.id)}/reassign`, {
+              method: "POST",
+              body: JSON.stringify({ version }),
+            });
+            await selectRun(detail.id);
+          } catch (error) {
+            alert(String(error));
+          }
+        },
+      })
+    : null;
+  return el(
+    "div",
+    { class: "card" },
+    el("div", { class: "label", text: "Deploy impact" }),
+    el("div", {
+      class: "value",
+      text: `${liveSameVersion} live run(s) on this workload version`,
+    }),
+    el("div", { class: "actions" }, target, check, pin),
+    result,
   );
 }
 

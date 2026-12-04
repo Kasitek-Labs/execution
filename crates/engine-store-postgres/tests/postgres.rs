@@ -1,8 +1,8 @@
 use engine_contracts::{
-    EngineError, ExecutionId, ExecutionStatus, StepKey, StepKind, SubmitExecution, Timestamp,
-    WorkerId, WorkloadRef,
+    EngineError, ExecutionId, ExecutionStatus, StepContract, StepKey, StepKind, SubmitExecution,
+    Timestamp, WorkerId, WorkloadContract, WorkloadRef,
 };
-use engine_core::{Engine, ManualClock};
+use engine_core::{Engine, ManualClock, Store};
 use engine_store_postgres::PgStore;
 use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -171,4 +171,27 @@ async fn postgres_idempotency_is_unique() {
         .await
         .expect_err("idempotency conflict");
     assert_eq!(error, EngineError::IdempotencyConflict);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_contracts_are_persisted() {
+    let _guard = TEST_LOCK.lock().await;
+    let mut store = store().await;
+    let contract = WorkloadContract::new(
+        "agent",
+        "v2",
+        vec![StepContract {
+            key: StepKey::from("step-a"),
+            kind: StepKind::from("model"),
+        }],
+    )
+    .expect("contract");
+    store.put_contract(contract.clone()).await.expect("put");
+    let loaded = store
+        .get_contract("agent", "v2")
+        .await
+        .expect("get")
+        .expect("contract");
+    assert_eq!(loaded, contract);
 }

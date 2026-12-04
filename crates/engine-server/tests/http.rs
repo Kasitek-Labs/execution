@@ -1,7 +1,7 @@
 use engine_client::{Client, ClientError};
 use engine_contracts::{
-    ExecutionId, RetryPolicy, StepKey, StepKind, SubmitExecution, WaitKind, WaitResolution,
-    WorkerId, WorkloadRef,
+    ExecutionId, RetryPolicy, StepContract, StepKey, StepKind, SubmitExecution, WaitKind,
+    WaitResolution, WorkerId, WorkloadRef,
 };
 use engine_core::{Engine, SystemClock};
 use engine_server::{app, AppState, ServerConfig, ServerStore};
@@ -230,5 +230,75 @@ async fn ui_and_assets_are_served() {
         .await
         .expect("css");
     assert_eq!(css.status(), 200);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn http_deploy_impact_and_version_reassign() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+    client
+        .register_contract(
+            "agent",
+            "v2",
+            &[],
+            &[StepContract {
+                key: StepKey::from("step-a"),
+                kind: StepKind::from("model"),
+            }],
+        )
+        .await
+        .expect("register contract");
+
+    client.submit(&submit("exec-1")).await.expect("submit");
+    let lease = client
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+    client
+        .commit(
+            &lease,
+            &StepKey::from("step-a"),
+            &StepKind::from("model"),
+            &json!({}),
+            &json!({ "ok": true }),
+        )
+        .await
+        .expect("commit");
+
+    let impact = client
+        .deploy_impact("agent", "v1", "v2")
+        .await
+        .expect("impact");
+    assert!(impact.target_contract_found);
+    assert!(impact.breaking.is_empty());
+    assert_eq!(impact.safe.len(), 1);
+
+    client
+        .pause(&ExecutionId::from("exec-1"))
+        .await
+        .expect("pause");
+    let reassigned = client
+        .reassign_version(&ExecutionId::from("exec-1"), "v2")
+        .await
+        .expect("reassign");
+    assert_eq!(reassigned.workload.version, "v2");
+    assert!(reassigned.paused);
+    let resumed = client
+        .resume(&ExecutionId::from("exec-1"))
+        .await
+        .expect("resume");
+    assert!(!resumed.paused);
+
+    let lease = client
+        .lease(&WorkerId::from("worker-2"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+    client
+        .complete(&lease, &json!({ "done": true }))
+        .await
+        .expect("complete");
     handle.abort();
 }
