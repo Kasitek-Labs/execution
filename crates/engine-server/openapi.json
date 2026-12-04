@@ -23,6 +23,9 @@
     "/v1/executions/{id}": {
       "get": { "summary": "Get an execution", "responses": { "200": { "description": "Execution" } } }
     },
+    "/v1/executions/{id}/steps/{key}": {
+      "get": { "summary": "Get one committed step", "responses": { "200": { "description": "Step record or null" } } }
+    },
     "/v1/executions/{id}/cancel": {
       "post": { "summary": "Cancel an execution", "responses": { "200": { "description": "Cancelled execution" } } }
     },
@@ -58,6 +61,9 @@
     },
     "/v1/worker/suspend": {
       "post": { "summary": "Suspend on a wait", "responses": { "200": { "description": "Suspend outcome" } } }
+    },
+    "/v1/admin/tick": {
+      "post": { "summary": "Advance timers, retries, and expired leases", "responses": { "200": { "description": "Emitted events" } } }
     }
   }
 }
