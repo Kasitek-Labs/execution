@@ -15,6 +15,7 @@ Current milestone: **Phase 0–9** — the full V1 implementation plan plus hard
 - Run inspector: `http://127.0.0.1:8080/ui` (served by `engine-server`; read-only until controls are enabled)
 - Operations: [backup/restore](docs/operations/backup-restore.md), [security and limits](docs/operations/security.md)
 - The engine is Rust. The TypeScript SDK is a worker-side client and `ExecutionAdapter`, not the engine.
+- Worker model: engine leases/invokes a **run**, the runtime loop executes in-process and journals steps through an SDK journal context; per-step HTTP is a debug surface, not the target. Conversation/session state stays in Agent Server. See [ADR 0012](docs/decisions/0012-run-invocation-and-ownership.md).
 
 ```bash
 cargo test --workspace

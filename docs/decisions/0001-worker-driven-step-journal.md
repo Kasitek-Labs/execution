@@ -1,6 +1,10 @@
 # ADR 0001: Worker-driven step journal
 
 > Status: accepted · 4 December 2026
+>
+> The worker transport is clarified by [ADR 0012](0012-run-invocation-and-ownership.md):
+> the engine leases/invokes a run, and the SDK journals steps over a run session;
+> per-step HTTP is not the target worker protocol.
 
 ## Context
 

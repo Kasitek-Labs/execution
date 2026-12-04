@@ -17,6 +17,7 @@ Use short numbered architecture decision records (ADRs). Status: proposed, accep
 - [0009: Agent-native primitives](0009-agent-primitives.md)
 - [0010: V1 hardening and release boundary](0010-v1-hardening.md)
 - [0011: Tenant protection, signed workers, and OTel](0011-tenant-protection-and-signed-workers.md)
+- [0012: Run invocation model and engine/server ownership](0012-run-invocation-and-ownership.md)
 
 ## Template
 
