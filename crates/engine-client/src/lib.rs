@@ -335,6 +335,10 @@ impl Client {
         .await
     }
 
+    pub async fn purge(&self, before: u64) -> Result<serde_json::Value, ClientError> {
+        self.post("/v1/admin/purge", &PurgeBody { before }).await
+    }
+
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         let mut request = self
             .http
@@ -458,4 +462,9 @@ struct UsageBody<'a> {
     lease: &'a Lease,
     tokens: u64,
     cost_micros: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct PurgeBody {
+    before: u64,
 }

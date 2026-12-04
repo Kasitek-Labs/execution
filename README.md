@@ -6,13 +6,14 @@ An open-source, general-purpose durable execution engine written in Rust for dis
 
 ## Implementation
 
-Current milestone: **Phase 0–8** — workspace, architecture decisions, pure execution state machine, durable step journal, deterministic simulation, SQLite + PostgreSQL stores, CLI, HTTP server/worker protocol, Rust client, TypeScript SDK/runtime adapter, run inspector UI, workload contracts/deploy impact, execution trees, keyed state, budgets/usage, and resumable event streams.
+Current milestone: **Phase 0–9** — the full V1 implementation plan: core semantics, SQLite + PostgreSQL stores, CLI, HTTP/worker protocol, Rust/TypeScript clients, run inspector, workload contracts/deploy impact, execution trees/state/budgets, and hardening.
 
 - Linear: [KasiTek Execution Engine — V1 Implementation](https://linear.app/kasitek/project/kasitek-execution-engine-v1-implementation-08231f027ab2)
 - Stash note: `e74a2d2f-2e27-4a06-8472-25f9bdacada9`
 - Crates: `engine-contracts`, `engine-core`, `engine-store-sqlite`, `engine-store-postgres`, `engine-server`, `engine-client`, `engine-cli`
 - TypeScript SDK: [`sdk/typescript`](sdk/typescript) — client and `DurableExecutionAdapter`
 - Run inspector: `http://127.0.0.1:8080/ui` (served by `engine-server`; read-only until controls are enabled)
+- Operations: [backup/restore](docs/operations/backup-restore.md), [security and limits](docs/operations/security.md)
 - The engine is Rust. The TypeScript SDK is a worker-side client and `ExecutionAdapter`, not the engine.
 
 ```bash
@@ -38,6 +39,13 @@ TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55440/engine_test \
 
 cd sdk/typescript && pnpm install && pnpm build && pnpm test
 ```
+
+Run the full verification pipeline:
+
+```bash
+./scripts/verify.sh
+```
+
 
 
 

@@ -369,3 +369,33 @@ async fn http_children_state_budget_and_usage() {
     client.complete(&lease, &json!({})).await.expect("complete");
     handle.abort();
 }
+
+#[tokio::test]
+async fn metrics_and_purge_endpoints() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+    client.submit(&submit("exec-1")).await.expect("submit");
+    let lease = client
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+    client.complete(&lease, &json!({})).await.expect("complete");
+
+    let purged = client.purge(u64::MAX).await.expect("purge");
+    assert_eq!(purged["purged"], 1);
+    let error = client
+        .get(&ExecutionId::from("exec-1"))
+        .await
+        .expect_err("purged");
+    assert!(matches!(error, ClientError::Api { status: 404, .. }));
+
+    let metrics = reqwest::get(format!("{base_url}/metrics"))
+        .await
+        .expect("metrics");
+    assert_eq!(metrics.status(), 200);
+    let body = metrics.text().await.expect("body");
+    assert!(body.contains("engine_http_requests_total"));
+    assert!(body.contains("engine_executions_total"));
+    handle.abort();
+}
