@@ -313,3 +313,47 @@ async fn child_depth_and_fan_out_limits_are_enforced() {
         .expect_err("fan-out limit");
     assert!(matches!(error, engine_contracts::EngineError::Conflict(_)));
 }
+
+#[tokio::test]
+async fn crashed_child_replays_committed_steps() {
+    let mut sim = Sim::new();
+    let parent = sim.submit("parent", "agent", json!({})).await;
+    sim.clock.advance(1);
+    let child = sim
+        .engine
+        .submit_child(&parent.id, command("child"))
+        .await
+        .expect("child");
+    let parent_lease = sim.lease().await;
+    let _ = sim
+        .suspend(
+            &parent_lease,
+            "child-wait",
+            WaitKind::Child {
+                execution_id: child.id.clone(),
+            },
+        )
+        .await;
+
+    let first = sim.lease().await;
+    sim.commit(&first, "child-step-1", json!({ "value": 1 }))
+        .await;
+    sim.crash_worker().await;
+    sim.clock.advance(1_001);
+    sim.tick().await;
+
+    let second = sim.lease().await;
+    assert!(second.fencing_token > first.fencing_token);
+    assert!(sim.get_step(&child.id, "child-step-1").await.is_some());
+    sim.commit(&second, "child-step-2", json!({ "value": 2 }))
+        .await;
+    sim.complete(&second, json!({ "answer": 42 })).await;
+
+    let parent = sim.get(&parent.id).await;
+    assert_eq!(parent.status, ExecutionStatus::Ready);
+    let step = sim
+        .get_step(&parent.id, "child-wait")
+        .await
+        .expect("child wait step");
+    assert_eq!(step.output["result"]["answer"], 42);
+}
