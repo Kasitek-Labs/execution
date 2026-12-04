@@ -15,8 +15,8 @@ pub use errors::EngineError;
 pub use events::ExecutionEvent;
 pub use execution::{
     Attempt, AttemptOutcome, AttemptRecord, Budget, Execution, ExecutionError, ExecutionStatus,
-    FailureOutcome, JsonValue, Lease, RetryPolicy, SignalOutcome, StepCommitOutcome, StepKind,
-    StepRecord, SubmitExecution, SuspendOutcome, Usage, Wait, WaitKind, WaitResolution,
+    FailureOutcome, JsonValue, Lease, RetryPolicy, SignalOutcome, StepCommitOutcome, StepInput,
+    StepKind, StepRecord, SubmitExecution, SuspendOutcome, Usage, Wait, WaitKind, WaitResolution,
     WorkloadRef,
 };
 pub use ids::{AttemptId, ExecutionId, StepKey, WaitId, WorkerId};

@@ -288,6 +288,15 @@ pub struct StepRecord {
     pub committed_at: Timestamp,
 }
 
+/// A step submitted in a batch commit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StepInput {
+    pub key: StepKey,
+    pub kind: StepKind,
+    pub input: JsonValue,
+    pub output: JsonValue,
+}
+
 /// Result of committing a step.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StepCommitOutcome {

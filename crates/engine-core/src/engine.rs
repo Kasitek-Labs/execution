@@ -4,9 +4,9 @@ use crate::clock::Clock;
 use crate::store::Store;
 use engine_contracts::{
     Budget, DeployImpact, EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId,
-    FailureOutcome, ImpactExecution, JsonValue, Lease, SignalOutcome, StepCommitOutcome, StepKey,
-    StepKind, StepRecord, SubmitExecution, SuspendOutcome, Usage, WaitId, WaitKind, WaitResolution,
-    WorkerId, WorkloadContract,
+    FailureOutcome, ImpactExecution, JsonValue, Lease, SignalOutcome, StepCommitOutcome, StepInput,
+    StepKey, StepKind, StepRecord, SubmitExecution, SuspendOutcome, Usage, WaitId, WaitKind,
+    WaitResolution, WorkerId, WorkloadContract,
 };
 use std::collections::BTreeMap;
 
@@ -171,6 +171,50 @@ impl<S: Store> Engine<S> {
                 Ok(record)
             }
         }
+    }
+
+    pub async fn commit_steps(
+        &mut self,
+        lease: &Lease,
+        steps: Vec<StepInput>,
+    ) -> Result<Vec<StepRecord>, EngineError> {
+        if steps.is_empty() {
+            return Ok(Vec::new());
+        }
+        let now = self.clock.now();
+        let (records, events) = self
+            .store
+            .update(&lease.execution_id, |execution| {
+                let mut records = Vec::with_capacity(steps.len());
+                let mut events = Vec::new();
+                for step in steps {
+                    let key = step.key.clone();
+                    let outcome = execution.commit_step(
+                        lease,
+                        step.key,
+                        step.kind,
+                        step.input,
+                        step.output,
+                        now,
+                    )?;
+                    match outcome {
+                        StepCommitOutcome::Committed(record) => {
+                            events.push(ExecutionEvent::StepCommitted {
+                                execution_id: lease.execution_id.clone(),
+                                step_key: key,
+                                attempt_id: lease.attempt_id.clone(),
+                                at: now,
+                            });
+                            records.push(record);
+                        }
+                        StepCommitOutcome::AlreadyCommitted(record) => records.push(record),
+                    }
+                }
+                Ok((records, events))
+            })
+            .await?;
+        self.events.extend(events);
+        Ok(records)
     }
 
     pub async fn complete(
