@@ -6,7 +6,7 @@ An open-source, general-purpose durable execution engine written in Rust for dis
 
 ## Implementation
 
-Current milestone: **Phase 0–2** — workspace, architecture decisions, pure execution state machine, durable step journal, in-memory store, deterministic simulation, SQLite store, and CLI.
+Current milestone: **Phase 0–3** — workspace, architecture decisions, pure execution state machine, durable step journal, deterministic simulation, SQLite store, CLI, HTTP server/worker protocol, and Rust client.
 
 - Linear: [KasiTek Execution Engine — V1 Implementation](https://linear.app/kasitek/project/kasitek-execution-engine-v1-implementation-08231f027ab2)
 - Stash note: `e74a2d2f-2e27-4a06-8472-25f9bdacada9`
@@ -20,6 +20,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p engine-cli -- --db engine.sqlite submit \
   --id exec-1 --workload agent --input '{"question":"hi"}'
 cargo run -p engine-cli -- --db engine.sqlite lease --worker cli-worker
+
+ENGINE_ADDR=127.0.0.1:8080 ENGINE_DB=engine.sqlite \
+  ENGINE_AUTH_TOKEN=dev-token ENGINE_TENANT_ID=default \
+  cargo run -p engine-server
 ```
 
 
