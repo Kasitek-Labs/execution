@@ -4,7 +4,7 @@ use engine_contracts::{
     WorkerId, WorkloadRef,
 };
 use engine_core::{Engine, SystemClock};
-use engine_server::{app, AppState, ServerConfig};
+use engine_server::{app, AppState, ServerConfig, ServerStore};
 use engine_store_sqlite::SqliteStore;
 use serde_json::json;
 use std::time::Duration;
@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 
 async fn start_server() -> (String, tokio::task::JoinHandle<()>) {
     let store = SqliteStore::in_memory().expect("store");
-    let engine = Engine::new(store, Box::new(SystemClock));
+    let engine = Engine::new(ServerStore::Sqlite(store), Box::new(SystemClock));
     let state = AppState::new(
         engine,
         ServerConfig {

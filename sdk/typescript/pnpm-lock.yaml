@@ -8,18 +8,11 @@ importers:
 
   .:
     devDependencies:
-      kasitek-agent-runtime:
-        specifier: file:../../../kasitek-agent-runtime
-        version: file:../../../kasitek-agent-runtime
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
 
 packages:
-
-  kasitek-agent-runtime@file:../../../kasitek-agent-runtime:
-    resolution: {directory: ../../../kasitek-agent-runtime, type: directory}
-    engines: {node: '>=24'}
 
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
@@ -27,7 +20,5 @@ packages:
     hasBin: true
 
 snapshots:
-
-  kasitek-agent-runtime@file:../../../kasitek-agent-runtime: {}
 
   typescript@5.9.3: {}

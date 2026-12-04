@@ -11,6 +11,7 @@ Use short numbered architecture decision records (ADRs). Status: proposed, accep
 - [0003: Worker protocol, leases, and fencing](0003-worker-protocol-leases-fencing.md)
 - [0004: SQLite store layout and atomic events](0004-sqlite-store-and-atomic-events.md)
 - [0005: TypeScript SDK and runtime execution adapter](0005-typescript-sdk-and-runtime-adapter.md)
+- [0006: PostgreSQL store and concurrent leasing](0006-postgres-store.md)
 
 ## Template
 

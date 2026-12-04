@@ -6,7 +6,7 @@ An open-source, general-purpose durable execution engine written in Rust for dis
 
 ## Implementation
 
-Current milestone: **Phase 0–4** — workspace, architecture decisions, pure execution state machine, durable step journal, deterministic simulation, SQLite store, CLI, HTTP server/worker protocol, Rust client, and TypeScript SDK/runtime adapter.
+Current milestone: **Phase 0–5** — workspace, architecture decisions, pure execution state machine, durable step journal, deterministic simulation, SQLite + PostgreSQL stores, CLI, HTTP server/worker protocol, Rust client, and TypeScript SDK/runtime adapter.
 
 - Linear: [KasiTek Execution Engine — V1 Implementation](https://linear.app/kasitek/project/kasitek-execution-engine-v1-implementation-08231f027ab2)
 - Stash note: `e74a2d2f-2e27-4a06-8472-25f9bdacada9`
@@ -26,8 +26,18 @@ ENGINE_ADDR=127.0.0.1:8080 ENGINE_DB=engine.sqlite \
   ENGINE_AUTH_TOKEN=dev-token ENGINE_TENANT_ID=default \
   cargo run -p engine-server
 
+# PostgreSQL (takes precedence over ENGINE_DB)
+DATABASE_URL=postgres://user:pass@127.0.0.1:5432/engine \
+  ENGINE_AUTH_TOKEN=dev-token ENGINE_TENANT_ID=default \
+  cargo run -p engine-server
+
+# PostgreSQL conformance tests
+TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55440/engine_test \
+  cargo test -p engine-store-postgres --test postgres -- --ignored
+
 cd sdk/typescript && pnpm install && pnpm build && pnpm test
 ```
+
 
 
 
