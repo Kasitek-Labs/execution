@@ -205,6 +205,34 @@ impl RetryPolicy {
     }
 }
 
+/// Token and cost limits for an execution tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Budget {
+    #[serde(default)]
+    pub max_tokens: Option<u64>,
+    #[serde(default)]
+    pub max_cost_micros: Option<u64>,
+}
+
+impl Budget {
+    #[must_use]
+    pub fn exceeded(&self, usage: &Usage) -> bool {
+        self.max_tokens.is_some_and(|limit| usage.tokens > limit)
+            || self
+                .max_cost_micros
+                .is_some_and(|limit| usage.cost_micros > limit)
+    }
+}
+
+/// Accumulated usage for one execution.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    #[serde(default)]
+    pub tokens: u64,
+    #[serde(default)]
+    pub cost_micros: u64,
+}
+
 /// One worker's ownership of an execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attempt {
@@ -386,6 +414,20 @@ pub struct Execution {
     pub result: Option<JsonValue>,
     pub cancel_reason: Option<String>,
     pub paused: bool,
+    #[serde(default)]
+    pub parent_id: Option<ExecutionId>,
+    #[serde(default)]
+    pub root_id: Option<ExecutionId>,
+    #[serde(default)]
+    pub depth: u32,
+    #[serde(default)]
+    pub budget: Budget,
+    #[serde(default)]
+    pub usage: Usage,
+    #[serde(default)]
+    pub budget_exceeded: bool,
+    #[serde(default)]
+    pub state: BTreeMap<String, JsonValue>,
 }
 
 impl Execution {
@@ -420,6 +462,13 @@ impl Execution {
             result: None,
             cancel_reason: None,
             paused: false,
+            parent_id: None,
+            root_id: None,
+            depth: 0,
+            budget: Budget::default(),
+            usage: Usage::default(),
+            budget_exceeded: false,
+            state: BTreeMap::new(),
         })
     }
 
@@ -852,6 +901,107 @@ impl Execution {
         }
 
         Ok(events)
+    }
+
+    /// Attach this execution as a child of `parent`.
+    pub fn attach_parent(
+        &mut self,
+        parent: &Execution,
+        max_depth: u32,
+        now: Timestamp,
+    ) -> Result<(), EngineError> {
+        if parent.is_terminal() {
+            return Err(EngineError::Conflict("parent is terminal".into()));
+        }
+        if self.parent_id.is_some() {
+            return Err(EngineError::Conflict(
+                "execution already has a parent".into(),
+            ));
+        }
+        let depth = parent.depth.saturating_add(1);
+        if depth > max_depth {
+            return Err(EngineError::Conflict(format!(
+                "maximum execution depth {} exceeded",
+                max_depth
+            )));
+        }
+        self.parent_id = Some(parent.id.clone());
+        self.root_id = Some(parent.root_id.clone().unwrap_or_else(|| parent.id.clone()));
+        self.depth = depth;
+        self.budget = parent.budget.clone();
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// Set the execution budget before or during work.
+    pub fn set_budget(&mut self, budget: Budget, now: Timestamp) -> Result<(), EngineError> {
+        if self.is_terminal() {
+            return Err(EngineError::Terminal);
+        }
+        self.budget = budget;
+        self.budget_exceeded = self.budget.exceeded(&self.usage);
+        self.updated_at = now;
+        Ok(())
+    }
+
+    /// Add usage. Returns true when the budget is exceeded.
+    pub fn charge(
+        &mut self,
+        lease: &Lease,
+        tokens: u64,
+        cost_micros: u64,
+        now: Timestamp,
+    ) -> Result<bool, EngineError> {
+        self.ensure_lease(lease, now)?;
+        self.usage.tokens = self.usage.tokens.saturating_add(tokens);
+        self.usage.cost_micros = self.usage.cost_micros.saturating_add(cost_micros);
+        self.budget_exceeded = self.budget.exceeded(&self.usage);
+        self.updated_at = now;
+        Ok(self.budget_exceeded)
+    }
+
+    /// Set one keyed state value under the current lease.
+    pub fn set_state(
+        &mut self,
+        lease: &Lease,
+        key: impl Into<String>,
+        value: JsonValue,
+        now: Timestamp,
+    ) -> Result<ExecutionEvent, EngineError> {
+        self.ensure_lease(lease, now)?;
+        let key = key.into();
+        if key.trim().is_empty() {
+            return Err(EngineError::Validation("state key cannot be empty".into()));
+        }
+        self.state.insert(key.clone(), value);
+        self.updated_at = now;
+        Ok(ExecutionEvent::StateChanged {
+            execution_id: self.id.clone(),
+            key,
+            at: now,
+        })
+    }
+
+    /// Delete one keyed state value under the current lease.
+    pub fn delete_state(
+        &mut self,
+        lease: &Lease,
+        key: &str,
+        now: Timestamp,
+    ) -> Result<ExecutionEvent, EngineError> {
+        self.ensure_lease(lease, now)?;
+        self.state.remove(key);
+        self.updated_at = now;
+        Ok(ExecutionEvent::StateDeleted {
+            execution_id: self.id.clone(),
+            key: key.to_owned(),
+            at: now,
+        })
+    }
+
+    #[must_use]
+    pub fn state_value(&self, key: &str) -> Option<&JsonValue> {
+        self.state.get(key)
     }
 
     fn ensure_lease(&self, lease: &Lease, now: Timestamp) -> Result<&Attempt, EngineError> {

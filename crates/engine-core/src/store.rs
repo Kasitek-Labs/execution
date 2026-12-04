@@ -1,8 +1,9 @@
 //! Persistence port and an in-memory implementation for tests and embedded use.
 
+use async_trait::async_trait;
 use engine_contracts::{
     EngineError, Execution, ExecutionEvent, ExecutionId, ExecutionStatus, Lease, Timestamp,
-    WorkerId,
+    WorkerId, WorkloadContract,
 };
 use std::collections::BTreeMap;
 
@@ -12,28 +13,36 @@ use std::collections::BTreeMap;
 /// including the events returned for persistence. The PostgreSQL implementation
 /// uses row locks and `SKIP LOCKED`; the SQLite implementation uses a single
 /// writer transaction.
-pub trait Store {
-    fn insert(
+#[async_trait]
+pub trait Store: Send {
+    async fn insert(
         &mut self,
         execution: Execution,
         events: Vec<ExecutionEvent>,
     ) -> Result<(), EngineError>;
-    fn get(&self, id: &ExecutionId) -> Result<Option<Execution>, EngineError>;
-    fn update<F, T>(
+    async fn get(&self, id: &ExecutionId) -> Result<Option<Execution>, EngineError>;
+    async fn update<F, T>(
         &mut self,
         id: &ExecutionId,
         update: F,
     ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
     where
-        F: FnOnce(&mut Execution) -> Result<(T, Vec<ExecutionEvent>), EngineError>;
-    fn find_by_idempotency(&self, key: &str) -> Result<Option<ExecutionId>, EngineError>;
-    fn list(&self) -> Result<Vec<Execution>, EngineError>;
-    fn claim_next(
+        F: FnOnce(&mut Execution) -> Result<(T, Vec<ExecutionEvent>), EngineError> + Send,
+        T: Send;
+    async fn find_by_idempotency(&self, key: &str) -> Result<Option<ExecutionId>, EngineError>;
+    async fn list(&self) -> Result<Vec<Execution>, EngineError>;
+    async fn claim_next(
         &mut self,
         worker: &WorkerId,
         now: Timestamp,
         lease_ms: u64,
     ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError>;
+    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError>;
+    async fn get_contract(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Option<WorkloadContract>, EngineError>;
 }
 
 /// In-memory store used by unit tests, simulation, and the CLI's ephemeral mode.
@@ -41,6 +50,7 @@ pub trait Store {
 pub struct InMemoryStore {
     executions: BTreeMap<ExecutionId, Execution>,
     idempotency: BTreeMap<String, ExecutionId>,
+    contracts: BTreeMap<(String, String), WorkloadContract>,
 }
 
 impl InMemoryStore {
@@ -60,8 +70,9 @@ impl InMemoryStore {
     }
 }
 
+#[async_trait]
 impl Store for InMemoryStore {
-    fn insert(
+    async fn insert(
         &mut self,
         execution: Execution,
         _events: Vec<ExecutionEvent>,
@@ -83,17 +94,18 @@ impl Store for InMemoryStore {
         Ok(())
     }
 
-    fn get(&self, id: &ExecutionId) -> Result<Option<Execution>, EngineError> {
+    async fn get(&self, id: &ExecutionId) -> Result<Option<Execution>, EngineError> {
         Ok(self.executions.get(id).cloned())
     }
 
-    fn update<F, T>(
+    async fn update<F, T>(
         &mut self,
         id: &ExecutionId,
         update: F,
     ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
     where
-        F: FnOnce(&mut Execution) -> Result<(T, Vec<ExecutionEvent>), EngineError>,
+        F: FnOnce(&mut Execution) -> Result<(T, Vec<ExecutionEvent>), EngineError> + Send,
+        T: Send,
     {
         let execution = self
             .executions
@@ -102,15 +114,15 @@ impl Store for InMemoryStore {
         update(execution)
     }
 
-    fn find_by_idempotency(&self, key: &str) -> Result<Option<ExecutionId>, EngineError> {
+    async fn find_by_idempotency(&self, key: &str) -> Result<Option<ExecutionId>, EngineError> {
         Ok(self.idempotency.get(key).cloned())
     }
 
-    fn list(&self) -> Result<Vec<Execution>, EngineError> {
+    async fn list(&self) -> Result<Vec<Execution>, EngineError> {
         Ok(self.executions.values().cloned().collect())
     }
 
-    fn claim_next(
+    async fn claim_next(
         &mut self,
         worker: &WorkerId,
         now: Timestamp,
@@ -155,5 +167,24 @@ impl Store for InMemoryStore {
             }
         }
         Ok(None)
+    }
+
+    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
+        self.contracts.insert(
+            (contract.workload.clone(), contract.version.clone()),
+            contract,
+        );
+        Ok(())
+    }
+
+    async fn get_contract(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Option<WorkloadContract>, EngineError> {
+        Ok(self
+            .contracts
+            .get(&(workload.to_owned(), version.to_owned()))
+            .cloned())
     }
 }
