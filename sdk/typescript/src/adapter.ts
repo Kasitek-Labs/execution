@@ -50,12 +50,12 @@ export class DurableExecutionAdapter implements ExecutionAdapter {
   }
 
   async executeStep<T>(
-    ctx: ExecutionStepContext,
+    context: ExecutionStepContext,
     fn: () => Promise<T>,
   ): Promise<T> {
     const existing = await this.options.client.getStep(
       this.options.lease.execution_id,
-      ctx.opId,
+      context.opId,
     );
     if (existing) {
       return clone(existing.output) as T;
@@ -64,9 +64,9 @@ export class DurableExecutionAdapter implements ExecutionAdapter {
     const result = await fn();
     await this.options.client.commitStep(
       this.options.lease,
-      ctx.opId,
-      ctx.kind,
-      { runId: ctx.runId, turn: ctx.turn },
+      context.opId,
+      context.kind,
+      { runId: context.runId, turn: context.turn },
       result as JsonValue,
     );
     this.committedSteps += 1;
@@ -80,25 +80,25 @@ export class DurableExecutionAdapter implements ExecutionAdapter {
   }
 
   async awaitApproval(
-    ctx: ExecutionStepContext,
+    context: ExecutionStepContext,
     request: ApprovalRequest,
   ): Promise<ApprovalDecision> {
     const existing = await this.options.client.getStep(
       this.options.lease.execution_id,
-      ctx.opId,
+      context.opId,
     );
     if (existing) {
       return toApprovalDecision(existing.output);
     }
 
-    await this.options.client.suspend(this.options.lease, ctx.opId, {
+    await this.options.client.suspend(this.options.lease, context.opId, {
       kind: "approval",
       request: clone(request) as unknown as JsonValue,
     });
     const suspension =
       this.options.suspension ??
       ((opId: string) => new Error(`approval suspended at ${opId}`));
-    throw suspension(ctx.opId);
+    throw suspension(context.opId);
   }
 
   dispose(): void {

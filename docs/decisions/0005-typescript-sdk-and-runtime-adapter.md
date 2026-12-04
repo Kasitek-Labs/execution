@@ -5,8 +5,8 @@
 ## Context
 
 `kasitek-agent-runtime` is a TypeScript library. Its `ExecutionAdapter` wraps
-every model and tool call with `executeStep(ctx, fn)` and suspends approvals with
-`awaitApproval(ctx, request)`. The engine is Rust and must stay language-neutral.
+every model and tool call with `executeStep(context, fn)` and suspends approvals with
+`awaitApproval(context, request)`. The engine is Rust and must stay language-neutral.
 
 The adapter needs an execution lease, a stable operation key, and a way to
 replay committed outputs without invoking the wrapped function.
