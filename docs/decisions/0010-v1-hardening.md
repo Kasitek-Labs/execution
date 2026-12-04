@@ -27,13 +27,15 @@ steps.
 
 ## Known gaps for V1
 
-- No OTel exporter yet; structured tracing is the seam.
-- No per-tenant encryption keys or at-rest PII redaction; the runtime must redact
-  before commit.
-- No signed worker requests or mTLS.
-- Approval reminders/escalation and provider-level effect reconciliation remain
-  runtime responsibilities.
-- Budget reservations are best-effort and can be overshot by concurrent children.
+Addressed after the initial hardening pass (see ADR 0011): OTLP trace export,
+signed worker requests, optional server TLS, tenant payload redaction and
+AES-GCM journal encryption, approval reminders, and atomic child budget
+reservations.
+
+Still absent: mTLS client-certificate verification in the Rust server (terminate
+it at the proxy), per-tenant key rotation/multi-tenant keyrings, provider-level
+effect reconciliation, and approval escalation delivery beyond the
+`WaitReminder` event.
 
 ## Verification
 
