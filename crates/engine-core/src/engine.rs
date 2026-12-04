@@ -803,6 +803,18 @@ impl<S: Store> Engine<S> {
             let mut missing_steps = Vec::new();
             let mut changed_steps = Vec::new();
             for step in execution.steps.values() {
+                if target
+                    .as_ref()
+                    .is_some_and(|contract| contract.dynamic_keys)
+                {
+                    let allowed = target
+                        .as_ref()
+                        .is_some_and(|contract| contract.allowed_kinds.contains(&step.kind));
+                    if !allowed {
+                        changed_steps.push(step.key.clone());
+                    }
+                    continue;
+                }
                 match target
                     .as_ref()
                     .and_then(|contract| contract.steps.iter().find(|item| item.key == step.key))

@@ -25,6 +25,12 @@ pub struct WorkloadContract {
     pub compatible_with: Vec<String>,
     #[serde(default)]
     pub steps: Vec<StepContract>,
+    /// Allow step keys to be generated dynamically (for agent runs).
+    #[serde(default)]
+    pub dynamic_keys: bool,
+    /// Step kinds accepted when `dynamic_keys` is true.
+    #[serde(default)]
+    pub allowed_kinds: Vec<StepKind>,
 }
 
 impl WorkloadContract {
@@ -59,6 +65,8 @@ impl WorkloadContract {
             version,
             compatible_with: Vec::new(),
             steps,
+            dynamic_keys: false,
+            allowed_kinds: Vec::new(),
         })
     }
 
