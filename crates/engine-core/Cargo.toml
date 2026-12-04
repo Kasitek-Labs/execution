@@ -11,10 +11,6 @@ publish = false
 engine-contracts = { path = "../engine-contracts" }
 serde.workspace = true
 serde_json.workspace = true
-async-trait.workspace = true
-
-[dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true
