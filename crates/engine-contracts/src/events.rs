@@ -54,12 +54,6 @@ pub enum ExecutionEvent {
         op_id: StepKey,
         at: Timestamp,
     },
-    WaitReminder {
-        execution_id: ExecutionId,
-        wait_id: WaitId,
-        escalation_target: Option<String>,
-        at: Timestamp,
-    },
     SignalQueued {
         execution_id: ExecutionId,
         name: String,
@@ -103,28 +97,6 @@ pub enum ExecutionEvent {
     },
     Resumed {
         execution_id: ExecutionId,
-        at: Timestamp,
-    },
-    VersionReassigned {
-        execution_id: ExecutionId,
-        from_version: String,
-        to_version: String,
-        at: Timestamp,
-    },
-    StateChanged {
-        execution_id: ExecutionId,
-        key: String,
-        at: Timestamp,
-    },
-    StateDeleted {
-        execution_id: ExecutionId,
-        key: String,
-        at: Timestamp,
-    },
-    BudgetExceeded {
-        execution_id: ExecutionId,
-        tokens: u64,
-        cost_micros: u64,
         at: Timestamp,
     },
 }

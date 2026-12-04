@@ -10,13 +10,6 @@ publish = false
 [dependencies]
 engine-contracts = { path = "../engine-contracts" }
 engine-core = { path = "../engine-core" }
-async-trait.workspace = true
-serde_json.workspace = true
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-
-[dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 
 [lints]
 workspace = true

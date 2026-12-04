@@ -2,20 +2,20 @@ use engine_contracts::{EngineError, ExecutionStatus, StepKey, StepKind};
 use engine_core::Sim;
 use serde_json::json;
 
-#[tokio::test]
-async fn stale_attempt_cannot_commit_after_reassignment() {
+#[test]
+fn stale_attempt_cannot_commit_after_reassignment() {
     let mut sim = Sim::new();
-    let execution = sim.submit("exec-1", "agent", json!({})).await;
-    let first = sim.lease().await;
+    let execution = sim.submit("exec-1", "agent", json!({}));
+    let first = sim.lease();
     assert_eq!(first.fencing_token, 1);
-    sim.commit(&first, "step-1", json!({ "value": 1 })).await;
+    sim.commit(&first, "step-1", json!({ "value": 1 }));
 
-    sim.crash_worker().await;
+    sim.crash_worker();
     sim.clock.advance(1_001);
-    sim.tick().await;
-    assert_eq!(sim.get(&execution.id).await.status, ExecutionStatus::Ready);
+    sim.tick();
+    assert_eq!(sim.get(&execution.id).status, ExecutionStatus::Ready);
 
-    let second = sim.lease().await;
+    let second = sim.lease();
     assert!(second.fencing_token > first.fencing_token);
 
     let error = sim
@@ -27,23 +27,22 @@ async fn stale_attempt_cannot_commit_after_reassignment() {
             json!({}),
             json!({}),
         )
-        .await
         .expect_err("expected error");
     assert_eq!(error, EngineError::StaleAttempt);
 
-    let record = sim.commit(&second, "step-2", json!({ "value": 2 })).await;
+    let record = sim.commit(&second, "step-2", json!({ "value": 2 }));
     assert_eq!(record.output, json!({ "value": 2 }));
-    sim.complete(&second, json!({ "done": true })).await;
+    sim.complete(&second, json!({ "done": true }));
 }
 
-#[tokio::test]
-async fn lease_expiry_is_a_retryable_failure() {
+#[test]
+fn lease_expiry_is_a_retryable_failure() {
     let mut sim = Sim::new();
-    let execution = sim.submit("exec-1", "agent", json!({})).await;
-    let _lease = sim.lease().await;
+    let execution = sim.submit("exec-1", "agent", json!({}));
+    let _lease = sim.lease();
 
-    sim.crash_worker().await;
-    let current = sim.get(&execution.id).await;
+    sim.crash_worker();
+    let current = sim.get(&execution.id);
     assert_eq!(current.status, ExecutionStatus::RetryWaiting);
     assert_eq!(
         current.last_error.as_ref().map(|error| error.code.as_str()),
@@ -52,37 +51,31 @@ async fn lease_expiry_is_a_retryable_failure() {
     assert!(current.current_attempt.is_none());
 }
 
-#[tokio::test]
-async fn duplicate_step_commit_returns_the_committed_record() {
+#[test]
+fn duplicate_step_commit_returns_the_committed_record() {
     let mut sim = Sim::new();
-    let execution = sim.submit("exec-1", "agent", json!({})).await;
-    let lease = sim.lease().await;
+    let execution = sim.submit("exec-1", "agent", json!({}));
+    let lease = sim.lease();
 
-    let first = sim.commit(&lease, "step-1", json!({ "value": 1 })).await;
-    let second = sim.commit(&lease, "step-1", json!({ "value": 999 })).await;
+    let first = sim.commit(&lease, "step-1", json!({ "value": 1 }));
+    let second = sim.commit(&lease, "step-1", json!({ "value": 999 }));
     assert_eq!(second, first);
-    assert_eq!(sim.get(&execution.id).await.steps.len(), 1);
+    assert_eq!(sim.get(&execution.id).steps.len(), 1);
 }
 
-#[tokio::test]
-async fn idempotency_key_returns_the_original_execution() {
+#[test]
+fn idempotency_key_returns_the_original_execution() {
     let mut sim = Sim::new();
-    let first = sim
-        .submit_with_key("exec-1", "agent", json!({ "x": 1 }), Some("key-1"))
-        .await;
-    let second = sim
-        .submit_with_key("exec-2", "agent", json!({ "x": 1 }), Some("key-1"))
-        .await;
+    let first = sim.submit_with_key("exec-1", "agent", json!({ "x": 1 }), Some("key-1"));
+    let second = sim.submit_with_key("exec-2", "agent", json!({ "x": 1 }), Some("key-1"));
     assert_eq!(first.id, second.id);
     assert_eq!(first.input, second.input);
 }
 
-#[tokio::test]
-async fn idempotency_key_with_different_input_is_rejected() {
+#[test]
+fn idempotency_key_with_different_input_is_rejected() {
     let mut sim = Sim::new();
-    let _first = sim
-        .submit_with_key("exec-1", "agent", json!({ "x": 1 }), Some("key-1"))
-        .await;
+    let _first = sim.submit_with_key("exec-1", "agent", json!({ "x": 1 }), Some("key-1"));
     let error = sim
         .engine
         .submit(engine_contracts::SubmitExecution {
@@ -92,7 +85,6 @@ async fn idempotency_key_with_different_input_is_rejected() {
             idempotency_key: Some("key-1".to_owned()),
             retry_policy: engine_contracts::RetryPolicy::default(),
         })
-        .await
         .expect_err("expected error");
     assert_eq!(error, EngineError::IdempotencyConflict);
 }
