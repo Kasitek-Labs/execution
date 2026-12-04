@@ -65,7 +65,12 @@ export interface SubmitExecution {
 }
 
 export type WaitKind =
-  | { kind: "approval"; request: JsonValue }
+  | {
+      kind: "approval";
+      request: JsonValue;
+      reminder_at?: number | null;
+      escalation_target?: string | null;
+    }
   | { kind: "timer"; deadline: number }
   | { kind: "signal"; name: string }
   | { kind: "child"; execution_id: string };

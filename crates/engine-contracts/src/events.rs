@@ -54,6 +54,12 @@ pub enum ExecutionEvent {
         op_id: StepKey,
         at: Timestamp,
     },
+    WaitReminder {
+        execution_id: ExecutionId,
+        wait_id: WaitId,
+        escalation_target: Option<String>,
+        at: Timestamp,
+    },
     SignalQueued {
         execution_id: ExecutionId,
         name: String,
