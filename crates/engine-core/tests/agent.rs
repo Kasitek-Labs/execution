@@ -1,0 +1,126 @@
+use engine_contracts::{
+    Budget, Execution, ExecutionId, ExecutionStatus, RetryPolicy, SubmitExecution, WorkloadRef,
+};
+use engine_core::Sim;
+use serde_json::json;
+
+fn command(id: &str) -> SubmitExecution {
+    SubmitExecution {
+        execution_id: ExecutionId::from(id),
+        workload: WorkloadRef::new("agent", "v1").expect("workload"),
+        input: json!({}),
+        idempotency_key: None,
+        retry_policy: RetryPolicy::default(),
+    }
+}
+
+#[tokio::test]
+async fn child_tree_records_parent_depth_and_cancels_descendants() {
+    let mut sim = Sim::new();
+    let parent = sim.submit("parent", "agent", json!({})).await;
+    let child = sim
+        .engine
+        .submit_child(&parent.id, command("child"))
+        .await
+        .expect("child");
+    assert_eq!(child.parent_id, Some(parent.id.clone()));
+    assert_eq!(child.root_id, Some(parent.id.clone()));
+    assert_eq!(child.depth, 1);
+
+    let grandchild = sim
+        .engine
+        .submit_child(&child.id, command("grandchild"))
+        .await
+        .expect("grandchild");
+    assert_eq!(grandchild.depth, 2);
+    assert_eq!(grandchild.root_id, Some(parent.id.clone()));
+
+    sim.cancel(&parent.id).await;
+    assert_eq!(sim.get(&parent.id).await.status, ExecutionStatus::Cancelled);
+    assert_eq!(sim.get(&child.id).await.status, ExecutionStatus::Cancelled);
+    assert_eq!(
+        sim.get(&grandchild.id).await.status,
+        ExecutionStatus::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn child_inherits_parent_budget() {
+    let mut sim = Sim::new();
+    let parent = sim.submit("parent", "agent", json!({})).await;
+    sim.engine
+        .set_budget(
+            &parent.id,
+            Budget {
+                max_tokens: Some(100),
+                max_cost_micros: Some(50),
+            },
+        )
+        .await
+        .expect("budget");
+    let child = sim
+        .engine
+        .submit_child(&parent.id, command("child"))
+        .await
+        .expect("child");
+    assert_eq!(child.budget.max_tokens, Some(100));
+    assert_eq!(child.budget.max_cost_micros, Some(50));
+}
+
+#[tokio::test]
+async fn keyed_state_is_leased_and_durable() {
+    let mut sim = Sim::new();
+    let execution = sim.submit("exec-1", "agent", json!({})).await;
+    let lease = sim.lease().await;
+
+    sim.engine
+        .set_state(&lease, "cart", json!({ "items": 2 }))
+        .await
+        .expect("set state");
+    let state = sim.engine.state(&execution.id).await.expect("state");
+    assert_eq!(state["cart"]["items"], 2);
+
+    sim.engine
+        .delete_state(&lease, "cart")
+        .await
+        .expect("delete state");
+    let state = sim.engine.state(&execution.id).await.expect("state");
+    assert!(state.is_empty());
+}
+
+#[tokio::test]
+async fn usage_charges_and_crosses_budget() {
+    let mut sim = Sim::new();
+    let execution = sim.submit("exec-1", "agent", json!({})).await;
+    sim.engine
+        .set_budget(
+            &execution.id,
+            Budget {
+                max_tokens: Some(10),
+                max_cost_micros: None,
+            },
+        )
+        .await
+        .expect("budget");
+    let lease = sim.lease().await;
+
+    let first = sim.engine.charge(&lease, 5, 0).await.expect("charge");
+    assert!(!first.budget_exceeded);
+    let second = sim.engine.charge(&lease, 6, 0).await.expect("charge");
+    assert!(second.budget_exceeded);
+    assert_eq!(second.usage.tokens, 11);
+}
+
+#[tokio::test]
+async fn children_are_listed() {
+    let mut sim = Sim::new();
+    let parent = sim.submit("parent", "agent", json!({})).await;
+    let _child = sim
+        .engine
+        .submit_child(&parent.id, command("child"))
+        .await
+        .expect("child");
+    let children: Vec<Execution> = sim.engine.children(&parent.id).await.expect("children");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].parent_id, Some(parent.id));
+}

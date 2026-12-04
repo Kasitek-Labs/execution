@@ -1,7 +1,7 @@
 //! Rust client for the execution engine HTTP API.
 
 use engine_contracts::{
-    DeployImpact, Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue, Lease,
+    Budget, DeployImpact, Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue, Lease,
     StepContract, StepKey, StepKind, StepRecord, SubmitExecution, SuspendOutcome, WaitId, WaitKind,
     WaitResolution, WorkerId, WorkloadContract,
 };
@@ -102,8 +102,19 @@ impl Client {
     }
 
     pub async fn events(&self, id: &ExecutionId) -> Result<Vec<ExecutionEvent>, ClientError> {
+        self.events_after(id, 0).await
+    }
+
+    pub async fn events_after(
+        &self,
+        id: &ExecutionId,
+        after: usize,
+    ) -> Result<Vec<ExecutionEvent>, ClientError> {
         let response = self
-            .request(Method::GET, &format!("/v1/executions/{id}/events"))
+            .request(
+                Method::GET,
+                &format!("/v1/executions/{id}/events?after={after}"),
+            )
             .header(reqwest::header::ACCEPT, "text/event-stream")
             .send()
             .await?;
@@ -262,6 +273,68 @@ impl Client {
             .await
     }
 
+    pub async fn submit_child(
+        &self,
+        parent: &ExecutionId,
+        command: &SubmitExecution,
+    ) -> Result<Execution, ClientError> {
+        self.post(&format!("/v1/executions/{parent}/children"), command)
+            .await
+    }
+
+    pub async fn children(&self, parent: &ExecutionId) -> Result<Vec<Execution>, ClientError> {
+        self.get_json(&format!("/v1/executions/{parent}/children"))
+            .await
+    }
+
+    pub async fn set_budget(
+        &self,
+        id: &ExecutionId,
+        budget: &Budget,
+    ) -> Result<Execution, ClientError> {
+        self.post(&format!("/v1/executions/{id}/budget"), budget)
+            .await
+    }
+
+    pub async fn get_state(
+        &self,
+        id: &ExecutionId,
+    ) -> Result<std::collections::BTreeMap<String, JsonValue>, ClientError> {
+        self.get_json(&format!("/v1/executions/{id}/state")).await
+    }
+
+    pub async fn set_state(
+        &self,
+        lease: &Lease,
+        key: &str,
+        value: &JsonValue,
+    ) -> Result<Execution, ClientError> {
+        self.post("/v1/worker/state", &StateBody { lease, key, value })
+            .await
+    }
+
+    pub async fn delete_state(&self, lease: &Lease, key: &str) -> Result<Execution, ClientError> {
+        self.post("/v1/worker/state/delete", &StateDeleteBody { lease, key })
+            .await
+    }
+
+    pub async fn charge(
+        &self,
+        lease: &Lease,
+        tokens: u64,
+        cost_micros: u64,
+    ) -> Result<Execution, ClientError> {
+        self.post(
+            "/v1/worker/usage",
+            &UsageBody {
+                lease,
+                tokens,
+                cost_micros,
+            },
+        )
+        .await
+    }
+
     fn request(&self, method: Method, path: &str) -> RequestBuilder {
         let mut request = self
             .http
@@ -365,4 +438,24 @@ struct ReassignBody<'a> {
 struct ContractBody<'a> {
     compatible_with: &'a [String],
     steps: &'a [StepContract],
+}
+
+#[derive(Debug, Serialize)]
+struct StateBody<'a> {
+    lease: &'a Lease,
+    key: &'a str,
+    value: &'a JsonValue,
+}
+
+#[derive(Debug, Serialize)]
+struct StateDeleteBody<'a> {
+    lease: &'a Lease,
+    key: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct UsageBody<'a> {
+    lease: &'a Lease,
+    tokens: u64,
+    cost_micros: u64,
 }

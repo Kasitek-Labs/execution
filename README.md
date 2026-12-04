@@ -6,7 +6,7 @@ An open-source, general-purpose durable execution engine written in Rust for dis
 
 ## Implementation
 
-Current milestone: **Phase 0–7** — workspace, architecture decisions, pure execution state machine, durable step journal, deterministic simulation, SQLite + PostgreSQL stores, CLI, HTTP server/worker protocol, Rust client, TypeScript SDK/runtime adapter, run inspector UI, workload contracts, and structural deploy-impact analysis.
+Current milestone: **Phase 0–8** — workspace, architecture decisions, pure execution state machine, durable step journal, deterministic simulation, SQLite + PostgreSQL stores, CLI, HTTP server/worker protocol, Rust client, TypeScript SDK/runtime adapter, run inspector UI, workload contracts/deploy impact, execution trees, keyed state, budgets/usage, and resumable event streams.
 
 - Linear: [KasiTek Execution Engine — V1 Implementation](https://linear.app/kasitek/project/kasitek-execution-engine-v1-implementation-08231f027ab2)
 - Stash note: `e74a2d2f-2e27-4a06-8472-25f9bdacada9`
