@@ -1,6 +1,11 @@
 # ADR 0003: Worker protocol, leases, and fencing
 
 > Status: accepted · 4 December 2026
+>
+> The run-oriented transport and ownership boundary are clarified by
+> [ADR 0012](0012-run-invocation-and-ownership.md). The lease/fencing semantics
+> below still apply; the per-step `commit_step` calls are an SDK/debug surface,
+> not the primary worker protocol.
 
 ## Context
 
