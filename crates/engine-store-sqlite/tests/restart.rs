@@ -7,7 +7,7 @@ use engine_store_sqlite::SqliteStore;
 use serde_json::json;
 use tempfile::tempdir;
 
-fn submit(engine: &mut Engine<SqliteStore>, id: &str) -> ExecutionId {
+async fn submit(engine: &mut Engine<SqliteStore>, id: &str) -> ExecutionId {
     engine
         .submit(SubmitExecution {
             execution_id: ExecutionId::from(id),
@@ -16,12 +16,13 @@ fn submit(engine: &mut Engine<SqliteStore>, id: &str) -> ExecutionId {
             idempotency_key: None,
             retry_policy: engine_contracts::RetryPolicy::default(),
         })
+        .await
         .expect("submit");
     ExecutionId::from(id)
 }
 
-#[test]
-fn committed_steps_and_fencing_survive_restart() {
+#[tokio::test]
+async fn committed_steps_and_fencing_survive_restart() {
     let directory = tempdir().expect("tempdir");
     let path = directory.path().join("engine.sqlite");
     let clock = ManualClock::new(Timestamp::from_millis(1_000));
@@ -31,9 +32,10 @@ fn committed_steps_and_fencing_survive_restart() {
     {
         let store = SqliteStore::open(&path).expect("open store");
         let mut engine = Engine::new(store, Box::new(clock.clone()));
-        submit(&mut engine, "exec-1");
+        submit(&mut engine, "exec-1").await;
         let lease = engine
             .lease(WorkerId::from("worker-1"), 1_000)
+            .await
             .expect("lease")
             .expect("ready");
         first_lease = lease.clone();
@@ -45,6 +47,7 @@ fn committed_steps_and_fencing_survive_restart() {
                 json!({}),
                 json!({ "value": 1 }),
             )
+            .await
             .expect("commit");
         assert_eq!(record.output, json!({ "value": 1 }));
         assert_eq!(engine.store().events(&id).expect("events").len(), 4);
@@ -52,24 +55,26 @@ fn committed_steps_and_fencing_survive_restart() {
 
     let store = SqliteStore::open(&path).expect("reopen store");
     let mut engine = Engine::new(store, Box::new(clock.clone()));
-    let execution = engine.get(&id).expect("execution");
+    let execution = engine.get(&id).await.expect("execution");
     assert_eq!(execution.status, ExecutionStatus::Running);
     assert!(engine
         .get_step(&id, &StepKey::from("step-1"))
+        .await
         .expect("get step")
         .is_some());
 
     clock.advance(1_001);
-    engine.tick().expect("tick expiry");
+    engine.tick().await.expect("tick expiry");
     assert_eq!(
-        engine.get(&id).expect("execution").status,
+        engine.get(&id).await.expect("execution").status,
         ExecutionStatus::RetryWaiting
     );
 
     clock.advance(1_001);
-    engine.tick().expect("tick retry");
+    engine.tick().await.expect("tick retry");
     let lease = engine
         .lease(WorkerId::from("worker-2"), 1_000)
+        .await
         .expect("lease")
         .expect("ready");
 
@@ -82,6 +87,7 @@ fn committed_steps_and_fencing_survive_restart() {
             json!({}),
             json!({}),
         )
+        .await
         .expect_err("stale commit");
     assert_eq!(error, EngineError::StaleAttempt);
 
@@ -93,23 +99,26 @@ fn committed_steps_and_fencing_survive_restart() {
             json!({}),
             json!({ "value": 2 }),
         )
+        .await
         .expect("commit second step");
     let completed = engine
         .complete(&lease, json!({ "done": true }))
+        .await
         .expect("complete");
     assert_eq!(completed.status, ExecutionStatus::Completed);
     assert_eq!(completed.steps.len(), 2);
 }
 
-#[test]
-fn events_are_persisted_with_each_transition() {
+#[tokio::test]
+async fn events_are_persisted_with_each_transition() {
     let store = SqliteStore::in_memory().expect("store");
     let clock = ManualClock::new(Timestamp::from_millis(1_000));
     let mut engine = Engine::new(store, Box::new(clock));
-    let id = submit(&mut engine, "exec-1");
+    let id = submit(&mut engine, "exec-1").await;
 
     let lease = engine
         .lease(WorkerId::from("worker-1"), 1_000)
+        .await
         .expect("lease")
         .expect("ready");
     engine
@@ -120,8 +129,9 @@ fn events_are_persisted_with_each_transition() {
             json!({}),
             json!({}),
         )
+        .await
         .expect("commit");
-    engine.complete(&lease, json!({})).expect("complete");
+    engine.complete(&lease, json!({})).await.expect("complete");
 
     let events = engine.store().events(&id).expect("events");
     assert_eq!(events.len(), 5);
@@ -135,8 +145,8 @@ fn events_are_persisted_with_each_transition() {
     ));
 }
 
-#[test]
-fn idempotency_key_survives_restart() {
+#[tokio::test]
+async fn idempotency_key_survives_restart() {
     let directory = tempdir().expect("tempdir");
     let path = directory.path().join("engine.sqlite");
     let clock = ManualClock::new(Timestamp::from_millis(1_000));
@@ -152,6 +162,7 @@ fn idempotency_key_survives_restart() {
                 idempotency_key: Some("key-1".to_owned()),
                 retry_policy: engine_contracts::RetryPolicy::default(),
             })
+            .await
             .expect("submit");
     }
 
@@ -165,26 +176,31 @@ fn idempotency_key_survives_restart() {
             idempotency_key: Some("key-1".to_owned()),
             retry_policy: engine_contracts::RetryPolicy::default(),
         })
+        .await
         .expect("idempotent submit");
     assert_eq!(execution.id, ExecutionId::from("exec-1"));
 }
 
-#[test]
-fn purge_removes_terminal_executions_and_events() {
+#[tokio::test]
+async fn purge_removes_terminal_executions_and_events() {
     let store = SqliteStore::in_memory().expect("store");
     let clock = ManualClock::new(Timestamp::from_millis(1_000));
     let mut engine = Engine::new(store, Box::new(clock));
-    let id = submit(&mut engine, "exec-1");
+    let id = submit(&mut engine, "exec-1").await;
     let lease = engine
         .lease(WorkerId::from("worker-1"), 1_000)
+        .await
         .expect("lease")
         .expect("ready");
-    engine.complete(&lease, json!({})).expect("complete");
+    engine.complete(&lease, json!({})).await.expect("complete");
 
     let purged = engine
         .store_mut()
         .purge_terminal_before(Timestamp::from_millis(u64::MAX))
         .expect("purge");
     assert_eq!(purged, 1);
-    assert!(matches!(engine.get(&id), Err(EngineError::NotFound(_))));
+    assert!(matches!(
+        engine.get(&id).await,
+        Err(EngineError::NotFound(_))
+    ));
 }
