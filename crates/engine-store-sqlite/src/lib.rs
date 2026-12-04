@@ -437,16 +437,21 @@ fn save_execution(
     .map_err(store_error)?;
     let mut signal_sequence = 0_i64;
     for (name, queue) in &execution.pending_signals {
-        for payload in queue {
+        for (offset, payload) in queue.iter().enumerate() {
             let payload_json = serde_json::to_string(payload).map_err(json_error)?;
             tx.execute(
                 "INSERT INTO signals (execution_id, sequence, name, payload_json)
                  VALUES (?1, ?2, ?3, ?4)",
-                params![execution.id.as_str(), signal_sequence, name, payload_json],
+                params![
+                    execution.id.as_str(),
+                    signal_sequence + i64::try_from(offset).unwrap_or(i64::MAX),
+                    name,
+                    payload_json
+                ],
             )
             .map_err(store_error)?;
-            signal_sequence += 1;
         }
+        signal_sequence += i64::try_from(queue.len()).unwrap_or(i64::MAX);
     }
 
     if let Some(key) = execution.idempotency_key.as_deref() {
@@ -473,27 +478,26 @@ fn save_execution(
         }
     }
 
-    let mut next_sequence: i64 = tx
+    let next_sequence: i64 = tx
         .query_row(
             "SELECT COALESCE(MAX(sequence), 0) + 1 FROM events WHERE execution_id = ?1",
             params![execution.id.as_str()],
             |row| row.get(0),
         )
         .map_err(store_error)?;
-    for event in events {
+    for (offset, event) in events.iter().enumerate() {
         let event_json = serde_json::to_string(event).map_err(json_error)?;
         tx.execute(
             "INSERT INTO events (execution_id, sequence, at, event_json)
              VALUES (?1, ?2, ?3, ?4)",
             params![
                 execution.id.as_str(),
-                next_sequence,
+                next_sequence + i64::try_from(offset).unwrap_or(i64::MAX),
                 timestamp_i64(event_at(event)),
                 event_json
             ],
         )
         .map_err(store_error)?;
-        next_sequence += 1;
     }
 
     Ok(())
