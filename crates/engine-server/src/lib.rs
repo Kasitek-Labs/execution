@@ -1,3 +1,469 @@
 //! HTTP server and worker protocol for `kasitek-execution-engine`.
 //!
-//! Implemented in Phase 3.
+//! V1 is single-tenant per deployment, authenticated with a bearer token and an
+//! explicit `x-tenant-id` header. Executions, worker leases, and events all go
+//! through the same engine instance and SQLite store.
+
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use engine_contracts::{
+    EngineError, Execution, ExecutionError, ExecutionId, JsonValue, Lease, StepKey, StepKind,
+    SubmitExecution, WaitId, WaitKind, WaitResolution, WorkerId,
+};
+use engine_core::Engine;
+use engine_store_sqlite::SqliteStore;
+use futures_util::stream;
+use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+
+/// Server configuration.
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    /// If set, callers must send `Authorization: Bearer <token>`.
+    pub auth_token: Option<String>,
+    /// If non-empty, callers must send a matching `x-tenant-id` header.
+    pub tenant_id: String,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            auth_token: None,
+            tenant_id: "default".to_owned(),
+        }
+    }
+}
+
+/// Shared server state.
+#[derive(Clone)]
+pub struct AppState {
+    pub engine: Arc<Mutex<Engine<SqliteStore>>>,
+    pub config: ServerConfig,
+}
+
+impl AppState {
+    #[must_use]
+    pub fn new(engine: Engine<SqliteStore>, config: ServerConfig) -> Self {
+        Self {
+            engine: Arc::new(Mutex::new(engine)),
+            config,
+        }
+    }
+}
+
+/// Build the router.
+pub fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/ready", get(ready))
+        .route("/openapi.json", get(openapi))
+        .route("/v1/executions", post(submit).get(list_executions))
+        .route("/v1/executions/:id", get(get_execution))
+        .route("/v1/executions/:id/cancel", post(cancel))
+        .route("/v1/executions/:id/pause", post(pause))
+        .route("/v1/executions/:id/resume", post(resume))
+        .route("/v1/executions/:id/signals", post(signal))
+        .route("/v1/executions/:id/events", get(events))
+        .route(
+            "/v1/executions/:id/waits/:wait_id/resolve",
+            post(resolve_wait),
+        )
+        .route("/v1/worker/lease", post(worker_lease))
+        .route("/v1/worker/heartbeat", post(worker_heartbeat))
+        .route("/v1/worker/steps", post(worker_commit))
+        .route("/v1/worker/complete", post(worker_complete))
+        .route("/v1/worker/fail", post(worker_fail))
+        .route("/v1/worker/suspend", post(worker_suspend))
+        .layer(middleware::from_fn(request_id))
+        .with_state(state)
+}
+
+/// Run the HTTP server until shutdown.
+pub async fn serve(listener: TcpListener, state: AppState) -> std::io::Result<()> {
+    axum::serve(listener, app(state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+}
+
+/// Bind `addr` and serve.
+pub async fn serve_addr(addr: &str, state: AppState) -> std::io::Result<()> {
+    let listener = TcpListener::bind(addr).await?;
+    serve(listener, state).await
+}
+
+/// Wait for Ctrl-C.
+pub async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+async fn health() -> StatusCode {
+    StatusCode::OK
+}
+
+async fn ready(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    let engine = state.engine.lock().await;
+    engine
+        .list()
+        .map(|_| StatusCode::OK)
+        .map_err(ApiError::from)
+}
+
+async fn openapi() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        include_str!("../openapi.json"),
+    )
+}
+
+async fn submit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(command): Json<SubmitExecution>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.submit(command)?))
+}
+
+async fn list_executions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<Execution>>, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = state.engine.lock().await;
+    Ok(Json(engine.list()?))
+}
+
+async fn get_execution(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = state.engine.lock().await;
+    Ok(Json(engine.get(&ExecutionId::from(id.as_str()))?))
+}
+
+async fn cancel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<CancelRequest>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(
+        engine.cancel(&ExecutionId::from(id.as_str()), request.reason)?,
+    ))
+}
+
+async fn pause(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.pause(&ExecutionId::from(id.as_str()))?))
+}
+
+async fn resume(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.resume(&ExecutionId::from(id.as_str()))?))
+}
+
+async fn signal(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(request): Json<SignalRequest>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.signal(
+        &ExecutionId::from(id.as_str()),
+        request.name,
+        request.payload,
+    )?))
+}
+
+async fn events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    authorize(&state, &headers)?;
+    let events = {
+        let engine = state.engine.lock().await;
+        engine.store().events(&ExecutionId::from(id.as_str()))?
+    };
+    let stream = stream::iter(events.into_iter().map(|event| {
+        let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_owned());
+        Ok(Event::default().event("execution").data(data))
+    }));
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+async fn resolve_wait(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, wait_id)): Path<(String, String)>,
+    Json(resolution): Json<WaitResolution>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.resolve_wait(
+        &ExecutionId::from(id.as_str()),
+        &WaitId::from(wait_id.as_str()),
+        resolution,
+    )?))
+}
+
+async fn worker_lease(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<LeaseRequest>,
+) -> Result<Json<Option<Lease>>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.lease(request.worker_id, request.lease_ms)?))
+}
+
+async fn worker_heartbeat(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<HeartbeatRequest>,
+) -> Result<Json<Lease>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.heartbeat(&request.lease, request.lease_ms)?))
+}
+
+async fn worker_commit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CommitStepRequest>,
+) -> Result<Json<engine_contracts::StepRecord>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.commit_step(
+        &request.lease,
+        request.key,
+        request.kind,
+        request.input,
+        request.output,
+    )?))
+}
+
+async fn worker_complete(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<CompleteRequest>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.complete(&request.lease, request.output)?))
+}
+
+async fn worker_fail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<FailRequest>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.fail(&request.lease, request.error)?))
+}
+
+async fn worker_suspend(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<SuspendRequest>,
+) -> Result<Json<engine_contracts::SuspendOutcome>, ApiError> {
+    authorize(&state, &headers)?;
+    let mut engine = state.engine.lock().await;
+    Ok(Json(engine.suspend(
+        &request.lease,
+        request.op_id,
+        request.wait,
+    )?))
+}
+
+fn authorize(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    if let Some(expected) = state.config.auth_token.as_deref() {
+        let provided = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "));
+        if provided != Some(expected) {
+            return Err(ApiError::unauthorized("invalid bearer token"));
+        }
+    }
+    if !state.config.tenant_id.is_empty() {
+        let provided = headers
+            .get("x-tenant-id")
+            .and_then(|value| value.to_str().ok());
+        if provided != Some(state.config.tenant_id.as_str()) {
+            return Err(ApiError::forbidden("tenant mismatch"));
+        }
+    }
+    Ok(())
+}
+
+static REQUEST_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+async fn request_id(request: axum::extract::Request, next: Next) -> Response {
+    let request_id = request
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("req-{}", REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let mut response = next.run(request).await;
+    if let Ok(value) = HeaderValue::from_str(&request_id) {
+        response.headers_mut().insert("x-request-id", value);
+    }
+    response
+}
+
+/// JSON error envelope.
+#[derive(Debug, Serialize)]
+pub struct ApiErrorBody {
+    pub error: ApiErrorDetail,
+}
+
+/// Error detail.
+#[derive(Debug, Serialize)]
+pub struct ApiErrorDetail {
+    pub code: String,
+    pub message: String,
+}
+
+/// HTTP API error.
+#[derive(Debug)]
+pub struct ApiError {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ApiError {
+    #[must_use]
+    pub fn unauthorized(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "UNAUTHORIZED",
+            message: message.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "FORBIDDEN",
+            message: message.into(),
+        }
+    }
+}
+
+impl From<EngineError> for ApiError {
+    fn from(error: EngineError) -> Self {
+        let (status, code) = match &error {
+            EngineError::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
+            EngineError::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION"),
+            EngineError::InvalidTransition(_) => (StatusCode::CONFLICT, "INVALID_TRANSITION"),
+            EngineError::StaleAttempt => (StatusCode::CONFLICT, "STALE_ATTEMPT"),
+            EngineError::LeaseExpired => (StatusCode::CONFLICT, "LEASE_EXPIRED"),
+            EngineError::IdempotencyConflict => (StatusCode::CONFLICT, "IDEMPOTENCY_CONFLICT"),
+            EngineError::Terminal => (StatusCode::CONFLICT, "TERMINAL"),
+            EngineError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
+            EngineError::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "STORE"),
+        };
+        Self {
+            status,
+            code,
+            message: error.to_string(),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(ApiErrorBody {
+                error: ApiErrorDetail {
+                    code: self.code.to_owned(),
+                    message: self.message,
+                },
+            }),
+        )
+            .into_response()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CancelRequest {
+    reason: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SignalRequest {
+    name: String,
+    payload: JsonValue,
+}
+
+#[derive(Debug, Deserialize)]
+struct LeaseRequest {
+    worker_id: WorkerId,
+    lease_ms: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct HeartbeatRequest {
+    lease: Lease,
+    lease_ms: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct CommitStepRequest {
+    lease: Lease,
+    key: StepKey,
+    kind: StepKind,
+    input: JsonValue,
+    output: JsonValue,
+}
+
+#[derive(Debug, Deserialize)]
+struct CompleteRequest {
+    lease: Lease,
+    output: JsonValue,
+}
+
+#[derive(Debug, Deserialize)]
+struct FailRequest {
+    lease: Lease,
+    error: ExecutionError,
+}
+
+#[derive(Debug, Deserialize)]
+struct SuspendRequest {
+    lease: Lease,
+    op_id: StepKey,
+    wait: WaitKind,
+}

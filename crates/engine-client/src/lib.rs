@@ -1,3 +1,295 @@
-//! Rust client for `kasitek-execution-engine`.
-//!
-//! Implemented in Phase 3.
+//! Rust client for the execution engine HTTP API.
+
+use engine_contracts::{
+    Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue, Lease, StepKey, StepKind,
+    StepRecord, SubmitExecution, SuspendOutcome, WaitId, WaitKind, WaitResolution, WorkerId,
+};
+use reqwest::{Method, RequestBuilder};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use thiserror::Error;
+
+/// Client error.
+#[derive(Debug, Error)]
+pub enum ClientError {
+    #[error("http error: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("api error {status}: {body}")]
+    Api { status: u16, body: String },
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// Async client for the engine server.
+#[derive(Debug, Clone)]
+pub struct Client {
+    base_url: String,
+    http: reqwest::Client,
+    auth_token: Option<String>,
+    tenant_id: String,
+}
+
+impl Client {
+    #[must_use]
+    pub fn new(base_url: impl Into<String>) -> Self {
+        let base_url = base_url.into();
+        Self {
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            http: reqwest::Client::new(),
+            auth_token: None,
+            tenant_id: "default".to_owned(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_auth(mut self, token: impl Into<String>, tenant: impl Into<String>) -> Self {
+        self.auth_token = Some(token.into());
+        self.tenant_id = tenant.into();
+        self
+    }
+
+    pub async fn submit(&self, command: &SubmitExecution) -> Result<Execution, ClientError> {
+        self.post("/v1/executions", command).await
+    }
+
+    pub async fn get(&self, id: &ExecutionId) -> Result<Execution, ClientError> {
+        self.get_json(&format!("/v1/executions/{id}")).await
+    }
+
+    pub async fn list(&self) -> Result<Vec<Execution>, ClientError> {
+        self.get_json("/v1/executions").await
+    }
+
+    pub async fn cancel(&self, id: &ExecutionId, reason: &str) -> Result<Execution, ClientError> {
+        self.post(
+            &format!("/v1/executions/{id}/cancel"),
+            &CancelBody { reason },
+        )
+        .await
+    }
+
+    pub async fn pause(&self, id: &ExecutionId) -> Result<Execution, ClientError> {
+        self.post(&format!("/v1/executions/{id}/pause"), &EmptyBody {})
+            .await
+    }
+
+    pub async fn resume(&self, id: &ExecutionId) -> Result<Execution, ClientError> {
+        self.post(&format!("/v1/executions/{id}/resume"), &EmptyBody {})
+            .await
+    }
+
+    pub async fn signal(
+        &self,
+        id: &ExecutionId,
+        name: &str,
+        payload: JsonValue,
+    ) -> Result<Execution, ClientError> {
+        self.post(
+            &format!("/v1/executions/{id}/signals"),
+            &SignalBody { name, payload },
+        )
+        .await
+    }
+
+    pub async fn events(&self, id: &ExecutionId) -> Result<Vec<ExecutionEvent>, ClientError> {
+        let response = self
+            .request(Method::GET, &format!("/v1/executions/{id}/events"))
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .send()
+            .await?;
+        let status = response.status();
+        let text = response.text().await?;
+        if !status.is_success() {
+            return Err(ClientError::Api {
+                status: status.as_u16(),
+                body: text,
+            });
+        }
+        let mut events = Vec::new();
+        for line in text.lines() {
+            if let Some(data) = line.strip_prefix("data:") {
+                let data = data.trim();
+                if data.is_empty() {
+                    continue;
+                }
+                events.push(serde_json::from_str(data)?);
+            }
+        }
+        Ok(events)
+    }
+
+    pub async fn resolve_wait(
+        &self,
+        id: &ExecutionId,
+        wait_id: &WaitId,
+        resolution: &WaitResolution,
+    ) -> Result<Execution, ClientError> {
+        self.post(
+            &format!("/v1/executions/{id}/waits/{wait_id}/resolve"),
+            resolution,
+        )
+        .await
+    }
+
+    pub async fn lease(
+        &self,
+        worker_id: &WorkerId,
+        lease_ms: u64,
+    ) -> Result<Option<Lease>, ClientError> {
+        self.post(
+            "/v1/worker/lease",
+            &LeaseBody {
+                worker_id,
+                lease_ms,
+            },
+        )
+        .await
+    }
+
+    pub async fn heartbeat(&self, lease: &Lease, lease_ms: u64) -> Result<Lease, ClientError> {
+        self.post("/v1/worker/heartbeat", &HeartbeatBody { lease, lease_ms })
+            .await
+    }
+
+    pub async fn commit(
+        &self,
+        lease: &Lease,
+        key: &StepKey,
+        kind: &StepKind,
+        input: &JsonValue,
+        output: &JsonValue,
+    ) -> Result<StepRecord, ClientError> {
+        self.post(
+            "/v1/worker/steps",
+            &CommitBody {
+                lease,
+                key,
+                kind,
+                input,
+                output,
+            },
+        )
+        .await
+    }
+
+    pub async fn complete(
+        &self,
+        lease: &Lease,
+        output: &JsonValue,
+    ) -> Result<Execution, ClientError> {
+        self.post("/v1/worker/complete", &CompleteBody { lease, output })
+            .await
+    }
+
+    pub async fn fail(
+        &self,
+        lease: &Lease,
+        error: &ExecutionError,
+    ) -> Result<Execution, ClientError> {
+        self.post("/v1/worker/fail", &FailBody { lease, error })
+            .await
+    }
+
+    pub async fn suspend(
+        &self,
+        lease: &Lease,
+        op_id: &StepKey,
+        wait: &WaitKind,
+    ) -> Result<SuspendOutcome, ClientError> {
+        self.post("/v1/worker/suspend", &SuspendBody { lease, op_id, wait })
+            .await
+    }
+
+    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        let mut request = self
+            .http
+            .request(method, format!("{}{}", self.base_url, path))
+            .header("x-tenant-id", &self.tenant_id);
+        if let Some(token) = &self.auth_token {
+            request = request.bearer_auth(token);
+        }
+        request
+    }
+
+    async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, ClientError> {
+        let response = self.request(Method::GET, path).send().await?;
+        self.parse(response).await
+    }
+
+    async fn post<B: Serialize + ?Sized, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, ClientError> {
+        let response = self.request(Method::POST, path).json(body).send().await?;
+        self.parse(response).await
+    }
+
+    async fn parse<T: DeserializeOwned>(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<T, ClientError> {
+        let status = response.status();
+        if !status.is_success() {
+            return Err(ClientError::Api {
+                status: status.as_u16(),
+                body: response.text().await?,
+            });
+        }
+        Ok(response.json().await?)
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct CancelBody<'a> {
+    reason: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+struct EmptyBody {}
+
+#[derive(Debug, Serialize)]
+struct SignalBody<'a> {
+    name: &'a str,
+    payload: JsonValue,
+}
+
+#[derive(Debug, Serialize)]
+struct LeaseBody<'a> {
+    worker_id: &'a WorkerId,
+    lease_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct HeartbeatBody<'a> {
+    lease: &'a Lease,
+    lease_ms: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct CommitBody<'a> {
+    lease: &'a Lease,
+    key: &'a StepKey,
+    kind: &'a StepKind,
+    input: &'a JsonValue,
+    output: &'a JsonValue,
+}
+
+#[derive(Debug, Serialize)]
+struct CompleteBody<'a> {
+    lease: &'a Lease,
+    output: &'a JsonValue,
+}
+
+#[derive(Debug, Serialize)]
+struct FailBody<'a> {
+    lease: &'a Lease,
+    error: &'a ExecutionError,
+}
+
+#[derive(Debug, Serialize)]
+struct SuspendBody<'a> {
+    lease: &'a Lease,
+    op_id: &'a StepKey,
+    wait: &'a WaitKind,
+}
