@@ -611,6 +611,8 @@ async fn register_contract(
         version,
         compatible_with: request.compatible_with,
         steps: request.steps,
+        dynamic_keys: request.dynamic_keys,
+        allowed_kinds: request.allowed_kinds,
     };
     let mut engine = state.engine.lock().await;
     engine.register_contract(contract.clone()).await?;
@@ -1378,6 +1380,10 @@ struct ContractRequest {
     #[serde(default)]
     compatible_with: Vec<String>,
     steps: Vec<StepContract>,
+    #[serde(default)]
+    dynamic_keys: bool,
+    #[serde(default)]
+    allowed_kinds: Vec<StepKind>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -120,3 +120,43 @@ async fn reassign_requires_pause() {
         .expect_err("must pause");
     assert!(matches!(error, engine_contracts::EngineError::Conflict(_)));
 }
+
+#[tokio::test]
+async fn dynamic_contracts_check_step_kinds() {
+    let mut sim = Sim::new();
+    let mut dynamic = contract("v2", &[]);
+    dynamic.dynamic_keys = true;
+    dynamic.allowed_kinds = vec![StepKind::from("model"), StepKind::from("tool")];
+    sim.engine
+        .register_contract(dynamic)
+        .await
+        .expect("contract");
+
+    let execution = sim.submit("exec-1", "agent", json!({})).await;
+    let lease = sim.lease().await;
+    commit_kind(&mut sim, &lease, "exec-1:t1:model", "model").await;
+    commit_kind(&mut sim, &lease, "exec-1:t1:tool", "tool").await;
+    let impact = sim
+        .engine
+        .deploy_impact("agent", "v1", "v2")
+        .await
+        .expect("impact");
+    assert!(impact.breaking.is_empty());
+    assert_eq!(impact.safe.len(), 1);
+
+    commit_kind(&mut sim, &lease, "exec-1:t1:approval", "approval").await;
+    let impact = sim
+        .engine
+        .deploy_impact("agent", "v1", "v2")
+        .await
+        .expect("impact");
+    assert_eq!(impact.breaking.len(), 1);
+    assert_eq!(
+        impact.breaking[0].changed_steps,
+        vec![StepKey::from("exec-1:t1:approval")]
+    );
+    assert_eq!(
+        sim.get(&execution.id).await.status,
+        ExecutionStatus::Running
+    );
+}
