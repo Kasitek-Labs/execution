@@ -275,3 +275,41 @@ async fn child_failure_resolves_parent_child_wait() {
         .expect("child wait step");
     assert_eq!(step.output["result"]["status"], "failed");
 }
+
+#[tokio::test]
+async fn child_depth_and_fan_out_limits_are_enforced() {
+    let mut sim = Sim::new();
+    let root = sim.submit("root", "agent", json!({})).await;
+    let mut current = root.clone();
+    for depth in 1..=8 {
+        sim.clock.advance(1);
+        current = sim
+            .engine
+            .submit_child(&current.id, command(&format!("depth-{depth}")))
+            .await
+            .expect("within depth limit");
+    }
+    sim.clock.advance(1);
+    let error = sim
+        .engine
+        .submit_child(&current.id, command("too-deep"))
+        .await
+        .expect_err("depth limit");
+    assert!(matches!(error, engine_contracts::EngineError::Conflict(_)));
+
+    let wide = sim.submit("wide", "agent", json!({})).await;
+    for index in 0..16 {
+        sim.clock.advance(1);
+        sim.engine
+            .submit_child(&wide.id, command(&format!("child-{index}")))
+            .await
+            .expect("within fan-out limit");
+    }
+    sim.clock.advance(1);
+    let error = sim
+        .engine
+        .submit_child(&wide.id, command("too-many"))
+        .await
+        .expect_err("fan-out limit");
+    assert!(matches!(error, engine_contracts::EngineError::Conflict(_)));
+}
