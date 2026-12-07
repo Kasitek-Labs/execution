@@ -7,18 +7,18 @@
     <link rel="stylesheet" href="/ui/styles.css" />
   </head>
   <body>
-    <header>
-      <div>
-        <p class="eyebrow">KASITEK LABS / EXECUTION ENGINE</p>
+    <header class="site-header">
+      <div class="brand">
+        <p class="eyebrow">KasiTek Labs / Execution engine</p>
         <h1>Run inspector</h1>
       </div>
-      <div class="connection">
-        <span id="connection" class="pill">not connected</span>
-        <button id="refresh" class="secondary">Refresh</button>
+      <div class="header-tools">
+        <span id="connection" class="pill muted">not connected</span>
+        <button id="refresh" class="button ghost">Refresh</button>
       </div>
     </header>
 
-    <section class="auth">
+    <section class="auth" aria-label="Engine connection">
       <label>
         API token
         <input id="token" type="password" placeholder="Bearer token" autocomplete="off" />
@@ -27,33 +27,41 @@
         Tenant
         <input id="tenant" value="default" />
       </label>
-      <button id="connect">Connect</button>
-      <label class="toggle">
+      <button id="connect" class="button">Connect</button>
+      <label class="check">
         <input id="controls" type="checkbox" />
         Enable controls
       </label>
     </section>
 
-    <main>
-      <aside>
+    <main class="layout">
+      <aside class="sidebar">
         <div class="filters">
-          <input id="search" placeholder="Filter by id, workload, status" />
-          <select id="status">
+          <input id="search" placeholder="Filter by id, workload, status" aria-label="Filter runs" />
+          <select id="status" aria-label="Filter by status">
             <option value="">All statuses</option>
-            <option value="ready">ready</option>
-            <option value="running">running</option>
-            <option value="waiting">waiting</option>
-            <option value="retry_waiting">retry waiting</option>
-            <option value="completed">completed</option>
-            <option value="failed">failed</option>
-            <option value="cancelled">cancelled</option>
+            <option value="ready">Ready</option>
+            <option value="running">Running</option>
+            <option value="waiting">Waiting</option>
+            <option value="retry_waiting">Retry waiting</option>
+            <option value="completed">Completed</option>
+            <option value="failed">Failed</option>
+            <option value="cancelled">Cancelled</option>
           </select>
         </div>
-        <ul id="runs" class="runs"></ul>
+        <div class="list-head">
+          <span>Runs</span>
+          <span id="run-count">0</span>
+        </div>
+        <ul id="runs" class="run-list"></ul>
       </aside>
 
       <section id="detail" class="detail">
-        <p class="muted">Select a run to inspect its journal.</p>
+        <div class="empty">
+          <p class="eyebrow">Journal</p>
+          <h2>Select a run</h2>
+          <p>Choose a run on the left to inspect its steps, attempts and events.</p>
+        </div>
       </section>
     </main>
 
