@@ -35,6 +35,23 @@ function time(ms) {
   return new Date(Number(ms)).toLocaleString();
 }
 
+function relative(ms) {
+  if (!ms) return "—";
+  const seconds = Math.max(0, Math.round((Date.now() - Number(ms)) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m ago`;
+  if (seconds < 86400) return `${Math.round(seconds / 3600)}h ago`;
+  return `${Math.round(seconds / 86400)}d ago`;
+}
+
+function duration(detail) {
+  if (!detail?.created_at || !detail?.updated_at) return "—";
+  const ms = Math.max(0, Number(detail.updated_at) - Number(detail.created_at));
+  if (ms < 1000) return `${ms}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.round(ms / 60_000)}m`;
+}
+
 function statusClass(status) {
   return `status ${String(status).replaceAll("_", "-")}`;
 }
@@ -60,21 +77,24 @@ async function api(path, options = {}) {
   return response.status === 204 ? undefined : response.json();
 }
 
+function setConnection(text, className) {
+  const pill = $("connection");
+  pill.textContent = text;
+  pill.className = `pill ${className}`;
+}
+
 async function loadRuns() {
   try {
-    state.executions = await api("/v1/executions");
-    $("connection").textContent = `${state.executions.length} executions`;
-    $("connection").className = "pill ok";
+    const executions = await api("/v1/executions");
+    state.executions = [...executions].sort((a, b) => Number(b.created_at) - Number(a.created_at));
+    setConnection(`${state.executions.length} runs`, "ok");
     renderRuns();
     if (state.selected) {
       const stillThere = state.executions.some((item) => item.id === state.selected);
-      if (stillThere) {
-        await selectRun(state.selected, false);
-      }
+      if (stillThere) await selectRun(state.selected, false);
     }
   } catch (error) {
-    $("connection").textContent = "connection failed";
-    $("connection").className = "pill bad";
+    setConnection("connection failed", "bad");
     console.error(error);
   }
 }
@@ -86,6 +106,7 @@ function renderRuns() {
     const text = `${execution.id} ${execution.workload?.name ?? ""} ${execution.status}`.toLowerCase();
     return (!search || text.includes(search)) && (!status || execution.status === status);
   });
+  $("run-count").textContent = String(runs.length);
   const list = $("runs");
   list.replaceChildren();
   if (!runs.length) {
@@ -100,18 +121,18 @@ function renderRuns() {
           class: `run${execution.id === state.selected ? " active" : ""}`,
           onclick: () => selectRun(execution.id),
         },
-        el("div", { class: "id", text: execution.id }),
+        el("div", { class: "run-id", text: execution.id }),
         el(
           "div",
-          { class: "meta" },
+          { class: "run-workload" },
           el("span", { text: execution.workload?.name ?? "—" }),
           el("span", { class: statusClass(execution.status), text: execution.status }),
         ),
         el(
           "div",
-          { class: "meta" },
+          { class: "run-meta" },
           el("span", { text: `v${execution.workload?.version ?? "?"}` }),
-          el("span", { text: time(execution.updated_at) }),
+          el("span", { text: relative(execution.created_at) }),
         ),
       ),
     );
@@ -133,7 +154,9 @@ async function selectRun(id, scroll = true) {
     renderDetail();
     if (scroll) $("detail").scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (error) {
-    $("detail").replaceChildren(el("p", { class: "empty", text: String(error) }));
+    $("detail").replaceChildren(
+      el("div", { class: "empty" }, el("h2", { text: "Could not load run" }), el("p", { class: "muted", text: String(error) })),
+    );
   }
 }
 
@@ -147,7 +170,13 @@ async function loadEvents(id) {
   for (const line of text.split("\n")) {
     if (!line.startsWith("data:")) continue;
     const data = line.slice(5).trim();
-    if (data) events.push(JSON.parse(data));
+    if (data) {
+      try {
+        events.push(JSON.parse(data));
+      } catch {
+        // Ignore malformed event lines.
+      }
+    }
   }
   return events;
 }
@@ -168,18 +197,35 @@ function usageSummary(detail) {
   return { inputTokens, outputTokens, totalTokens, costUsd };
 }
 
+function metric(label, value, small = false) {
+  return el(
+    "div",
+    { class: "metric" },
+    el("span", { class: "label", text: label }),
+    el("span", { class: `value${small ? " small" : ""}`, text: String(value) }),
+  );
+}
+
+function section(title, body) {
+  return el("section", { class: "section" }, el("h3", { text: title }), body);
+}
+
+function detailsSummary(title, body) {
+  return el(
+    "details",
+    { class: "section" },
+    el("summary", {}, el("h3", { text: title })),
+    body,
+  );
+}
+
 function renderDetail() {
   const detail = state.detail;
   if (!detail) return;
-  const steps = Object.values(detail.steps ?? {});
+  const steps = Object.values(detail.steps ?? {}).sort(
+    (a, b) => (Number(a.committed_at) || 0) - (Number(b.committed_at) || 0),
+  );
   const usage = usageSummary(detail);
-  const liveSameVersion = state.executions.filter(
-    (execution) =>
-      execution.status === "running" &&
-      execution.workload?.name === detail.workload?.name &&
-      execution.workload?.version === detail.workload?.version,
-  ).length;
-
   const container = $("detail");
   container.replaceChildren();
 
@@ -187,200 +233,80 @@ function renderDetail() {
     el(
       "div",
       { class: "detail-head" },
-      el("p", { class: "eyebrow", text: `${detail.workload?.name ?? "—"} @ ${detail.workload?.version ?? "?"}` }),
-      el("h2", { text: detail.id }),
-      el("span", { class: statusClass(detail.status), text: detail.status }),
-    ),
-    el(
-      "div",
-      { class: "grid" },
-      card("Steps", steps.length),
-      card("Attempts", (detail.attempts ?? []).length),
-      card("Tokens", usage.totalTokens),
-      card("Cost", `$${usage.costUsd.toFixed(4)}`),
-      card(
-        "Budget",
-        detail.budget?.max_tokens
-          ? `${detail.usage?.tokens ?? 0} / ${detail.budget.max_tokens}`
-          : "unlimited",
+      el(
+        "div",
+        { class: "detail-title" },
+        el("p", { class: "eyebrow", text: `${detail.workload?.name ?? "—"} @ ${detail.workload?.version ?? "?"}` }),
+        el("h2", { text: detail.id }),
+        el("span", { class: statusClass(detail.status), text: detail.status }),
       ),
-      card("Depth", detail.depth ?? 0),
+      el(
+        "div",
+        { class: "detail-actions" },
+        el("button", { class: "button ghost", text: "Refresh", onclick: () => selectRun(detail.id, false) }),
+        actionButton(detail, "pause", "Pause", () => ({})),
+        actionButton(detail, "resume", "Resume", () => ({})),
+        actionButton(detail, "cancel", "Cancel", () => {
+          const reason = prompt("Cancellation reason", "operator request");
+          return reason ? { reason } : null;
+        }, "danger"),
+      ),
     ),
     el(
       "div",
-      { class: "actions" },
-      el("button", { class: "secondary", text: "Refresh", onclick: () => selectRun(detail.id) }),
-      actionButton(detail, "pause", "Pause", () => ({})),
-      actionButton(detail, "resume", "Resume", () => ({})),
-      actionButton(detail, "cancel", "Cancel", () => {
-        const reason = prompt("Cancellation reason", "operator request");
-        return reason ? { reason } : null;
-      }, "danger"),
+      { class: "metrics" },
+      metric("Steps", steps.length),
+      metric("Attempts", (detail.attempts ?? []).length),
+      metric("Tokens", usage.totalTokens),
+      metric("Cost", `$${usage.costUsd.toFixed(4)}`),
+      metric("Duration", duration(detail)),
+      metric("Depth", detail.depth ?? 0),
     ),
-    impactCard(detail, liveSameVersion),
-    section("Wait", detail.wait ? el("pre", { text: json(detail.wait) }) : el("p", { class: "muted", text: "No active wait." })),
-    section("Result", detail.result ? el("pre", { text: json(detail.result) }) : el("p", { class: "muted", text: "No result yet." })),
-    section(
-      "State",
-      detail.state && Object.keys(detail.state).length
-        ? el("pre", { text: json(detail.state) })
-        : el("p", { class: "muted", text: "No keyed state." }),
-    ),
-    section("Children", childrenList(state.children)),
-    section("Steps", stepsTable(steps)),
+    section("Steps", stepsList(steps)),
     section("Attempts", attemptsTable(detail.attempts ?? [])),
     section("Events", timeline(state.events)),
+    detailsSummary("Result", pre(detail.result ?? "No result yet.")),
+    detailsSummary("Wait", pre(detail.wait ?? "No active wait.")),
+    detailsSummary("State", pre(detail.state && Object.keys(detail.state).length ? detail.state : "No keyed state.")),
+    detailsSummary("Children", childrenList(state.children)),
+    detailsSummary("Deploy impact", impactCard(detail)),
   );
 }
 
-function childrenList(children) {
-  if (!children.length) return el("p", { class: "muted", text: "No child executions." });
-  const list = el("div", { class: "timeline" });
-  for (const child of children) {
+function pre(value) {
+  return el("pre", { text: typeof value === "string" ? value : json(value) });
+}
+
+function stepsList(steps) {
+  if (!steps.length) return el("p", { class: "muted", text: "No committed steps." });
+  const list = el("div", { class: "steps" });
+  steps.forEach((step, index) => {
     list.append(
       el(
         "div",
-        { class: "event", onclick: () => selectRun(child.id) },
-        el("div", { class: "type", text: child.id }),
-        el("div", { class: "at", text: `${child.status} · depth ${child.depth ?? "?"}` }),
+        { class: "step" },
+        el("span", { class: "step-index", text: String(index + 1).padStart(2, "0") }),
+        el(
+          "div",
+          {},
+          el("span", { class: "step-key", text: step.key }),
+          el("span", { class: "step-kind", text: step.kind }),
+        ),
+        el("span", { class: "step-time", text: time(step.committed_at) }),
+        el(
+          "div",
+          { class: "step-output" },
+          el(
+            "details",
+            {},
+            el("summary", { text: "Peek output" }),
+            pre(step.output),
+          ),
+        ),
       ),
     );
-  }
+  });
   return list;
-}
-
-function card(label, value) {
-  return el(
-    "div",
-    { class: "card" },
-    el("div", { class: "label", text: label }),
-    el("div", { class: "value", text: String(value) }),
-  );
-}
-
-function impactCard(detail, liveSameVersion) {
-  const target = el("input", { placeholder: "target version" });
-  const result = el("p", {
-    class: "muted",
-    text: "Enter a target version to run a structural shadow replay.",
-  });
-  const check = el("button", {
-    class: "secondary",
-    text: "Check impact",
-    onclick: async () => {
-      const version = target.value.trim();
-      if (!version) return;
-      try {
-        const impact = await api(
-          `/v1/workloads/${encodeURIComponent(detail.workload?.name ?? "")}/impact?from=${encodeURIComponent(detail.workload?.version ?? "")}&to=${encodeURIComponent(version)}`,
-        );
-        result.replaceChildren();
-        if (!impact.target_contract_found) {
-          result.append(el("span", { text: "No contract registered for the target version." }));
-          return;
-        }
-        result.append(
-          el("span", {
-            text: `${impact.breaking.length} breaking, ${impact.safe.length} safe`,
-          }),
-        );
-        if (impact.breaking.length) {
-          const list = el("ul");
-          for (const item of impact.breaking) {
-            list.append(
-              el("li", {
-                text: `${item.execution_id} — missing: ${(item.missing_steps ?? []).join(", ") || "none"}; changed: ${(item.changed_steps ?? []).join(", ") || "none"}`,
-              }),
-            );
-          }
-          result.append(list);
-        }
-      } catch (error) {
-        result.textContent = String(error);
-      }
-    },
-  });
-  const pin = detail.paused
-    ? el("button", {
-        class: "secondary",
-        text: "Pin version",
-        onclick: async () => {
-          const version = prompt("New workload version", detail.workload?.version ?? "");
-          if (!version) return;
-          try {
-            await api(`/v1/executions/${encodeURIComponent(detail.id)}/reassign`, {
-              method: "POST",
-              body: JSON.stringify({ version }),
-            });
-            await selectRun(detail.id);
-          } catch (error) {
-            alert(String(error));
-          }
-        },
-      })
-    : null;
-  return el(
-    "div",
-    { class: "card" },
-    el("div", { class: "label", text: "Deploy impact" }),
-    el("div", {
-      class: "value",
-      text: `${liveSameVersion} live run(s) on this workload version`,
-    }),
-    el("div", { class: "actions" }, target, check, pin),
-    result,
-  );
-}
-
-function actionButton(detail, action, label, bodyFactory, extraClass = "") {
-  const disabled = !state.controls;
-  return el("button", {
-    class: `${extraClass}${disabled ? " secondary" : ""}`.trim(),
-    text: label,
-    disabled,
-    onclick: async () => {
-      if (!state.controls) return;
-      const body = bodyFactory();
-      if (!body) return;
-      try {
-        await api(`/v1/executions/${encodeURIComponent(detail.id)}/${action}`, {
-          method: "POST",
-          body: JSON.stringify(body),
-        });
-        await selectRun(detail.id);
-      } catch (error) {
-        alert(String(error));
-      }
-    },
-  });
-}
-
-function section(title, body) {
-  return el("section", {}, el("h3", { text: title }), body);
-}
-
-function stepsTable(steps) {
-  if (!steps.length) return el("p", { class: "muted", text: "No committed steps." });
-  const table = el(
-    "table",
-    {},
-    el("thead", {}, el("tr", {}, el("th", { text: "Key" }), el("th", { text: "Kind" }), el("th", { text: "Committed" }), el("th", { text: "Output" }))),
-  );
-  const body = el("tbody");
-  for (const step of steps) {
-    body.append(
-      el(
-        "tr",
-        {},
-        el("td", {}, el("code", { text: step.key })),
-        el("td", { text: step.kind }),
-        el("td", { text: time(step.committed_at) }),
-        el("td", {}, el("details", {}, el("summary", { text: "view" }), el("pre", { text: json(step.output) }))),
-      ),
-    );
-  }
-  table.append(body);
-  return table;
 }
 
 function attemptsTable(attempts) {
@@ -388,7 +314,19 @@ function attemptsTable(attempts) {
   const table = el(
     "table",
     {},
-    el("thead", {}, el("tr", {}, el("th", { text: "Attempt" }), el("th", { text: "Worker" }), el("th", { text: "Fencing" }), el("th", { text: "Outcome" }), el("th", { text: "Ended" }))),
+    el(
+      "thead",
+      {},
+      el(
+        "tr",
+        {},
+        el("th", { text: "Attempt" }),
+        el("th", { text: "Worker" }),
+        el("th", { text: "Fencing" }),
+        el("th", { text: "Outcome" }),
+        el("th", { text: "Ended" }),
+      ),
+    ),
   );
   const body = el("tbody");
   for (const attempt of attempts) {
@@ -396,7 +334,7 @@ function attemptsTable(attempts) {
       el(
         "tr",
         {},
-        el("td", {}, el("code", { text: attempt.attempt_id })),
+        el("td", { class: "mono", text: attempt.attempt_id }),
         el("td", { text: attempt.worker_id }),
         el("td", { text: String(attempt.fencing_token) }),
         el("td", { text: attempt.outcome }),
@@ -412,17 +350,85 @@ function timeline(events) {
   if (!events.length) return el("p", { class: "muted", text: "No events yet." });
   const list = el("div", { class: "timeline" });
   for (const event of events) {
-    const type = event.type ?? "event";
     list.append(
       el(
         "div",
         { class: "event" },
-        el("div", { class: "type", text: type }),
-        el("div", { class: "at", text: time(event.at) }),
+        el("span", { class: "type", text: event.type ?? "event" }),
+        el("span", { class: "muted", text: event.data ? JSON.stringify(event.data) : "" }),
+        el("span", { class: "at", text: time(event.at) }),
       ),
     );
   }
   return list;
+}
+
+function childrenList(children) {
+  if (!children.length) return el("p", { class: "muted", text: "No child executions." });
+  const list = el("div", { class: "timeline" });
+  for (const child of children) {
+    list.append(
+      el(
+        "div",
+        { class: "event", onclick: () => selectRun(child.id) },
+        el("span", { class: "type", text: child.id }),
+        el("span", { class: "muted", text: `${child.workload?.name ?? "—"} v${child.workload?.version ?? "?"}` }),
+        el("span", { class: "at", text: child.status }),
+      ),
+    );
+  }
+  return list;
+}
+
+function impactCard(detail) {
+  const target = el("input", { placeholder: "target version" });
+  const result = el("p", { class: "muted", text: "Run a structural shadow replay against another workload version." });
+  const check = el("button", {
+    class: "button ghost",
+    text: "Check impact",
+    onclick: async () => {
+      const version = target.value.trim();
+      if (!version) return;
+      try {
+        const impact = await api(
+          `/v1/workloads/${encodeURIComponent(detail.workload?.name ?? "")}/impact?from=${encodeURIComponent(detail.workload?.version ?? "")}&to=${encodeURIComponent(version)}`,
+        );
+        result.replaceChildren();
+        if (!impact.target_contract_found) {
+          result.append(el("span", { text: "No contract registered for the target version." }));
+          return;
+        }
+        result.append(el("span", { text: `${impact.breaking.length} breaking, ${impact.safe.length} safe` }));
+      } catch (error) {
+        result.textContent = String(error);
+      }
+    },
+  });
+  return el("div", {}, el("div", { class: "detail-actions" }, target, check), result);
+}
+
+function actionButton(detail, action, label, bodyFactory, extraClass = "") {
+  const disabled = !state.controls;
+  return el("button", {
+    class: `button ghost${extraClass ? ` ${extraClass}` : ""}`,
+    text: label,
+    disabled,
+    onclick: async () => {
+      if (!state.controls) return;
+      const payload = bodyFactory();
+      if (!payload) return;
+      try {
+        await api(`/v1/executions/${encodeURIComponent(detail.id)}/${action}`, {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        await selectRun(detail.id, false);
+        await loadRuns();
+      } catch (error) {
+        alert(String(error));
+      }
+    },
+  });
 }
 
 $("token").value = state.token;
