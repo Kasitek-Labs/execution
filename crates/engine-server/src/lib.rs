@@ -158,6 +158,8 @@ pub struct ServerConfig {
     pub tenant_key: Option<String>,
     /// Extra redaction regexes applied to ingress payloads.
     pub redact_patterns: Vec<String>,
+    /// Process-wide authorized requests per minute. `0` disables the limit.
+    pub rate_limit_per_minute: u32,
 }
 
 impl Default for ServerConfig {
@@ -168,6 +170,7 @@ impl Default for ServerConfig {
             worker_secret: None,
             tenant_key: None,
             redact_patterns: Vec::new(),
+            rate_limit_per_minute: 600,
         }
     }
 }
@@ -1111,7 +1114,9 @@ fn check_rate(state: &AppState) -> Result<(), ApiError> {
     if window.started.elapsed() >= Duration::from_secs(60) {
         *window = RateWindow::default();
     }
-    if window.count >= 600 {
+    if state.config.rate_limit_per_minute > 0
+        && window.count >= u64::from(state.config.rate_limit_per_minute)
+    {
         return Err(ApiError::too_many_requests(
             "process request rate limit exceeded",
         ));
