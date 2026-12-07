@@ -4,12 +4,23 @@ const state = {
   token: localStorage.getItem("kasitek.engine.token") ?? "",
   tenant: localStorage.getItem("kasitek.engine.tenant") ?? "default",
   controls: localStorage.getItem("kasitek.engine.controls") === "1",
+  density: localStorage.getItem("kasitek.engine.density") === "compact" ? "compact" : "timeline",
   executions: [],
   selected: null,
   detail: null,
   events: [],
   children: [],
+  tab: "summary",
 };
+
+const TABS = [
+  ["summary", "Summary"],
+  ["steps", "Steps"],
+  ["events", "Events"],
+  ["state", "State"],
+  ["children", "Children"],
+  ["raw", "Raw"],
+];
 
 function el(tag, attributes = {}, ...children) {
   const node = document.createElement(tag);
@@ -71,9 +82,7 @@ async function api(path, options = {}) {
       ...(options.headers ?? {}),
     },
   });
-  if (!response.ok) {
-    throw new Error(`${response.status}: ${await response.text()}`);
-  }
+  if (!response.ok) throw new Error(`${response.status}: ${await response.text()}`);
   return response.status === 204 ? undefined : response.json();
 }
 
@@ -81,6 +90,40 @@ function setConnection(text, className) {
   const pill = $("connection");
   pill.textContent = text;
   pill.className = `pill ${className}`;
+}
+
+function readUrl() {
+  const params = new URLSearchParams(location.search);
+  const run = params.get("run");
+  const tab = params.get("tab");
+  return {
+    run: run || null,
+    tab: TABS.some(([name]) => name === tab) ? tab : "summary",
+  };
+}
+
+function writeUrl() {
+  if (!state.selected) {
+    history.replaceState(null, "", location.pathname);
+    return;
+  }
+  const params = new URLSearchParams();
+  params.set("run", state.selected);
+  params.set("tab", state.tab);
+  history.replaceState(null, "", `${location.pathname}?${params}`);
+}
+
+function setTab(tab) {
+  if (!TABS.some(([name]) => name === tab)) return;
+  state.tab = tab;
+  writeUrl();
+  if (state.detail) renderDetail();
+}
+
+function setDensity(density) {
+  state.density = density;
+  localStorage.setItem("kasitek.engine.density", density);
+  if (state.detail) renderDetail();
 }
 
 async function loadRuns() {
@@ -92,6 +135,9 @@ async function loadRuns() {
     if (state.selected) {
       const stillThere = state.executions.some((item) => item.id === state.selected);
       if (stillThere) await selectRun(state.selected, false);
+    } else {
+      const { run, tab } = readUrl();
+      if (run) await selectRun(run, false, tab);
     }
   } catch (error) {
     setConnection("connection failed", "bad");
@@ -139,8 +185,10 @@ function renderRuns() {
   }
 }
 
-async function selectRun(id, scroll = true) {
+async function selectRun(id, scroll = true, tab) {
   state.selected = id;
+  if (tab) state.tab = tab;
+  writeUrl();
   renderRuns();
   try {
     const [detail, events, children] = await Promise.all([
@@ -182,19 +230,15 @@ async function loadEvents(id) {
 }
 
 function usageSummary(detail) {
-  let inputTokens = 0;
-  let outputTokens = 0;
   let totalTokens = 0;
   let costUsd = 0;
   for (const step of Object.values(detail.steps ?? {})) {
     const usage = step.output?.usage;
     if (!usage) continue;
-    inputTokens += Number(usage.inputTokens ?? 0);
-    outputTokens += Number(usage.outputTokens ?? 0);
     totalTokens += Number(usage.totalTokens ?? 0);
     costUsd += Number(usage.costUsd ?? 0);
   }
-  return { inputTokens, outputTokens, totalTokens, costUsd };
+  return { totalTokens, costUsd };
 }
 
 function metric(label, value, small = false) {
@@ -206,16 +250,72 @@ function metric(label, value, small = false) {
   );
 }
 
-function section(title, body) {
-  return el("section", { class: "section" }, el("h3", { text: title }), body);
+function section(title, body, actions) {
+  return el(
+    "section",
+    { class: "section" },
+    el("div", { class: "section-head" }, el("h3", { text: title }), actions),
+    body,
+  );
 }
 
-function detailsSummary(title, body) {
+function pre(value) {
+  return el("pre", { text: typeof value === "string" ? value : json(value) });
+}
+
+function failureBanner(detail) {
+  if (detail.status !== "failed" && detail.status !== "cancelled") return null;
+  const attempt = [...(detail.attempts ?? [])].at(-1);
+  const message =
+    detail.last_error ??
+    detail.result?.error?.message ??
+    detail.result?.error ??
+    (detail.status === "cancelled" ? "Run was cancelled." : "Run failed. See attempts and events.");
   return el(
-    "details",
-    { class: "section" },
-    el("summary", {}, el("h3", { text: title })),
-    body,
+    "div",
+    { class: "failure" },
+    el("div", { class: "failure-title", text: detail.status === "cancelled" ? "Run cancelled" : "Run failed" }),
+    el("div", { class: "failure-message", text: String(message) }),
+    el(
+      "div",
+      { class: "failure-meta" },
+      el("span", { text: `attempt ${detail.attempt_number ?? attempt?.attempt_id ?? "—"}` }),
+      el("span", { text: `worker ${attempt?.worker_id ?? "—"}` }),
+      el("span", { text: `fencing ${attempt?.fencing_token ?? "—"}` }),
+    ),
+  );
+}
+
+function detailTabs() {
+  const bar = el("div", { class: "detail-tabs", role: "tablist" });
+  for (const [id, label] of TABS) {
+    bar.append(
+      el("button", {
+        class: `detail-tab${state.tab === id ? " active" : ""}`,
+        role: "tab",
+        "aria-selected": state.tab === id ? "true" : "false",
+        text: label,
+        onclick: () => setTab(id),
+      }),
+    );
+  }
+  return bar;
+}
+
+function densityToggle() {
+  return el(
+    "div",
+    { class: "density", role: "group", "aria-label": "Display density" },
+    el("button", {
+      class: `density-button${state.density === "timeline" ? " active" : ""}`,
+      text: "Timeline",
+      onclick: () => setDensity("timeline"),
+    }),
+    el("button", {
+      class: `density-button${state.density === "compact" ? " active" : ""}`,
+      text: "Compact",
+      onclick: () => setDensity("compact"),
+    }),
   );
 }
 
@@ -229,7 +329,8 @@ function renderDetail() {
   const container = $("detail");
   container.replaceChildren();
 
-  container.append(
+  const banner = failureBanner(detail);
+  const nodes = [
     el(
       "div",
       { class: "detail-head" },
@@ -243,6 +344,7 @@ function renderDetail() {
       el(
         "div",
         { class: "detail-actions" },
+        el("button", { class: "button ghost", text: "Copy ID", onclick: () => navigator.clipboard?.writeText(detail.id) }),
         el("button", { class: "button ghost", text: "Refresh", onclick: () => selectRun(detail.id, false) }),
         actionButton(detail, "pause", "Pause", () => ({})),
         actionButton(detail, "resume", "Resume", () => ({})),
@@ -252,6 +354,37 @@ function renderDetail() {
         }, "danger"),
       ),
     ),
+  ];
+  if (banner) nodes.push(banner);
+  nodes.push(detailTabs(), renderTabContent(detail, steps, usage));
+  container.append(...nodes);
+}
+
+function renderTabContent(detail, steps, usage) {
+  if (state.tab === "steps") {
+    return section("Steps", stepsView(steps), densityToggle());
+  }
+  if (state.tab === "events") {
+    return section("Events", eventsView(state.events), densityToggle());
+  }
+  if (state.tab === "state") {
+    return section(
+      "State",
+      detail.state && Object.keys(detail.state).length
+        ? pre(detail.state)
+        : el("p", { class: "muted", text: "No keyed state." }),
+    );
+  }
+  if (state.tab === "children") {
+    return section("Children", childrenList(state.children));
+  }
+  if (state.tab === "raw") {
+    return section("Raw execution", pre(detail));
+  }
+
+  return el(
+    "div",
+    {},
     el(
       "div",
       { class: "metrics" },
@@ -262,23 +395,52 @@ function renderDetail() {
       metric("Duration", duration(detail)),
       metric("Depth", detail.depth ?? 0),
     ),
-    section("Steps", stepsList(steps)),
+    el(
+      "div",
+      { class: "section-grid" },
+      section("Result", pre(detail.result ?? "No result yet.")),
+      section("Wait", pre(detail.wait ?? "No active wait.")),
+    ),
     section("Attempts", attemptsTable(detail.attempts ?? [])),
-    section("Events", timeline(state.events)),
-    detailsSummary("Result", pre(detail.result ?? "No result yet.")),
-    detailsSummary("Wait", pre(detail.wait ?? "No active wait.")),
-    detailsSummary("State", pre(detail.state && Object.keys(detail.state).length ? detail.state : "No keyed state.")),
-    detailsSummary("Children", childrenList(state.children)),
-    detailsSummary("Deploy impact", impactCard(detail)),
+    section("Deploy impact", impactCard(detail)),
   );
 }
 
-function pre(value) {
-  return el("pre", { text: typeof value === "string" ? value : json(value) });
-}
-
-function stepsList(steps) {
+function stepsView(steps) {
   if (!steps.length) return el("p", { class: "muted", text: "No committed steps." });
+  if (state.density === "compact") {
+    const table = el(
+      "table",
+      {},
+      el(
+        "thead",
+        {},
+        el(
+          "tr",
+          {},
+          el("th", { text: "Key" }),
+          el("th", { text: "Kind" }),
+          el("th", { text: "Committed" }),
+          el("th", { text: "Output" }),
+        ),
+      ),
+    );
+    const body = el("tbody");
+    for (const step of steps) {
+      body.append(
+        el(
+          "tr",
+          {},
+          el("td", { class: "mono", text: step.key }),
+          el("td", { text: step.kind }),
+          el("td", { text: time(step.committed_at) }),
+          el("td", {}, el("details", {}, el("summary", { text: "output" }), pre(step.output))),
+        ),
+      );
+    }
+    table.append(body);
+    return table;
+  }
   const list = el("div", { class: "steps" });
   steps.forEach((step, index) => {
     list.append(
@@ -296,16 +458,49 @@ function stepsList(steps) {
         el(
           "div",
           { class: "step-output" },
-          el(
-            "details",
-            {},
-            el("summary", { text: "Peek output" }),
-            pre(step.output),
-          ),
+          el("details", {}, el("summary", { text: "Peek output" }), pre(step.output)),
         ),
       ),
     );
   });
+  return list;
+}
+
+function eventsView(events) {
+  if (!events.length) return el("p", { class: "muted", text: "No events yet." });
+  if (state.density === "compact") {
+    const table = el(
+      "table",
+      {},
+      el("thead", {}, el("tr", {}, el("th", { text: "Type" }), el("th", { text: "At" }), el("th", { text: "Data" }))),
+    );
+    const body = el("tbody");
+    for (const event of events) {
+      body.append(
+        el(
+          "tr",
+          {},
+          el("td", { class: "mono", text: event.type ?? "event" }),
+          el("td", { text: time(event.at) }),
+          el("td", {}, el("details", {}, el("summary", { text: "data" }), pre(event.data ?? {}))),
+        ),
+      );
+    }
+    table.append(body);
+    return table;
+  }
+  const list = el("div", { class: "timeline" });
+  for (const event of events) {
+    list.append(
+      el(
+        "div",
+        { class: "event" },
+        el("span", { class: "type", text: event.type ?? "event" }),
+        el("span", { class: "muted", text: event.data ? JSON.stringify(event.data) : "" }),
+        el("span", { class: "at", text: time(event.at) }),
+      ),
+    );
+  }
   return list;
 }
 
@@ -344,23 +539,6 @@ function attemptsTable(attempts) {
   }
   table.append(body);
   return table;
-}
-
-function timeline(events) {
-  if (!events.length) return el("p", { class: "muted", text: "No events yet." });
-  const list = el("div", { class: "timeline" });
-  for (const event of events) {
-    list.append(
-      el(
-        "div",
-        { class: "event" },
-        el("span", { class: "type", text: event.type ?? "event" }),
-        el("span", { class: "muted", text: event.data ? JSON.stringify(event.data) : "" }),
-        el("span", { class: "at", text: time(event.at) }),
-      ),
-    );
-  }
-  return list;
 }
 
 function childrenList(children) {
@@ -450,6 +628,12 @@ $("controls").addEventListener("change", () => {
   state.controls = $("controls").checked;
   localStorage.setItem("kasitek.engine.controls", state.controls ? "1" : "0");
   if (state.detail) renderDetail();
+});
+
+window.addEventListener("popstate", () => {
+  const { run, tab } = readUrl();
+  state.tab = tab;
+  if (run) selectRun(run, false, tab);
 });
 
 loadRuns();
