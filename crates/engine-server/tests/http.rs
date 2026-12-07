@@ -407,6 +407,28 @@ async fn metrics_and_purge_endpoints() {
 }
 
 #[tokio::test]
+async fn rate_limit_is_configurable() {
+    let (base_url, handle) = start_server_with(ServerConfig {
+        auth_token: Some("test-token".to_owned()),
+        tenant_id: "test-tenant".to_owned(),
+        rate_limit_per_minute: 1,
+        ..ServerConfig::default()
+    })
+    .await;
+    let client = client(&base_url);
+    client
+        .submit(&submit("exec-1"))
+        .await
+        .expect("first request");
+    let error = client
+        .submit(&submit("exec-2"))
+        .await
+        .expect_err("second request");
+    assert!(matches!(error, ClientError::Api { status: 429, .. }));
+    handle.abort();
+}
+
+#[tokio::test]
 async fn signed_worker_requests_are_enforced() {
     let (base_url, handle) = start_server_with(ServerConfig {
         auth_token: Some("test-token".to_owned()),

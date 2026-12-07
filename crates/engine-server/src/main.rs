@@ -8,6 +8,7 @@
 //! - `ENGINE_WORKER_SECRET` (optional; enables signed worker requests)
 //! - `ENGINE_TENANT_KEY` (optional; 32-byte hex key for journal encryption)
 //! - `ENGINE_REDACT_PATTERNS` (optional; comma-separated extra regexes)
+//! - `ENGINE_RATE_LIMIT_PER_MINUTE` (default `600`; `0` disables the limit)
 //! - `ENGINE_TLS_CERT` / `ENGINE_TLS_KEY` (optional; enable TLS)
 //! - `OTEL_EXPORTER_OTLP_ENDPOINT` (optional; enable OTLP trace export)
 
@@ -27,6 +28,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tenant_id = std::env::var("ENGINE_TENANT_ID").unwrap_or_else(|_| "default".to_owned());
     let worker_secret = std::env::var("ENGINE_WORKER_SECRET").ok();
     let tenant_key = std::env::var("ENGINE_TENANT_KEY").ok();
+    let rate_limit_per_minute = std::env::var("ENGINE_RATE_LIMIT_PER_MINUTE")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(600);
     let redact_patterns = std::env::var("ENGINE_REDACT_PATTERNS")
         .map(|value| {
             value
@@ -57,6 +62,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             worker_secret,
             tenant_key,
             redact_patterns,
+            rate_limit_per_minute,
         },
     )?;
     eprintln!("kasitek-engine-server listening on {addr}");

@@ -42,7 +42,9 @@ the body; the HMAC binds identity, path, and time.
 - HTTP request bodies are capped at 1 MiB.
 - At most 64 requests are processed concurrently.
 - A process-wide rate limit allows 600 authorized requests per minute; the API
-  returns `429 RATE_LIMITED` beyond that.
+  returns `429 RATE_LIMITED` beyond that. Configure it with
+  `ENGINE_RATE_LIMIT_PER_MINUTE` (`0` disables the limit for isolated benchmarks
+  or tests).
 - Use a reverse proxy for per-IP and per-tenant limits in production.
 
 ## Observability
