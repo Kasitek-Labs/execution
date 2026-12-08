@@ -4,7 +4,7 @@
 
 `execution-engine` is a Rust engine for long-running, crash-safe workloads. A client submits a run. A worker leases it, executes steps, and journals each committed result. If the worker dies, another worker resumes from the journal instead of repeating committed work.
 
-It is general-purpose — background jobs, payments, pipelines, agent workers — and ships with a first-class TypeScript SDK for making an [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) loop durable.
+It is general-purpose — background jobs, payments, pipelines, agent workers — and ships with a first-class TypeScript SDK for making an [`@kasitek/agent-runtime`](https://github.com/iamenochchirima/agent-runtime) loop durable.
 
 ## Where it fits
 
@@ -48,7 +48,7 @@ flowchart TB
   class ENGINE current
 ```
 
-In engine mode, `agent-server` submits the run. The engine leases it to an `agent-server` worker, and the worker runs the `agent-runtime` loop through the engine’s TypeScript SDK.
+In engine mode, `agent-server` submits the run. The engine leases it to an `agent-server` worker, and the worker runs the `@kasitek/agent-runtime` loop through the engine’s TypeScript SDK.
 
 ## Why it exists
 
@@ -122,8 +122,8 @@ cargo run -p engine-server
 The SDK is a worker-side HTTP client and `ExecutionAdapter`. It does not embed the Rust engine.
 
 ```ts
-import { createAgentRuntime, ApprovalSuspensionSignal } from "agent-runtime";
-import { DurableExecutionAdapter, EngineClient } from "execution-engine-client";
+import { createAgentRuntime, ApprovalSuspensionSignal } from "@kasitek/agent-runtime";
+import { DurableExecutionAdapter, EngineClient } from "@kasitek/execution-engine-client";
 
 const client = new EngineClient({
   baseUrl: "http://127.0.0.1:8080",
@@ -167,7 +167,7 @@ The engine supports TLS, OTLP export, signed workers, tenant payload redaction/e
 | `engine-store-postgres` | PostgreSQL persistence |
 | `engine-server` | HTTP/worker API and run inspector |
 | `engine-client` | Rust client |
-| `engine-cli` | Submit, lease, inspect, and operate runs |
+| `engine-cli` | CLI binary `execution-engine`: submit, lease, inspect, operate |
 | [`sdk/typescript`](sdk/typescript) | Worker client and `DurableExecutionAdapter` |
 
 ## Verification
@@ -191,6 +191,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Related repositories
 
-- [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — worker-side TypeScript agent loop and `ExecutionAdapter`.
+- [`@kasitek/agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — worker-side TypeScript agent loop and `ExecutionAdapter`.
 - [`agent-server`](https://github.com/iamenochchirima/agent-server) — API/worker control plane that dispatches runs to the engine.
 - [`evals`](https://github.com/iamenochchirima/evals) — evaluation harness for measuring agent quality.

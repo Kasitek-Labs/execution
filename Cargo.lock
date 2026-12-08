@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "engine-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "engine-contracts",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "engine-client"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "engine-contracts",
  "hex",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "engine-contracts"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -564,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "engine-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "engine-contracts",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "engine-server"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -609,7 +609,7 @@ dependencies = [
 
 [[package]]
 name = "engine-store-postgres"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "engine-contracts",
@@ -621,7 +621,7 @@ dependencies = [
 
 [[package]]
 name = "engine-store-sqlite"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "engine-contracts",

@@ -3,7 +3,7 @@ use std::process::Command;
 use tempfile::tempdir;
 
 fn run(db: &std::path::Path, args: &[&str]) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_engine"))
+    let output = Command::new(env!("CARGO_BIN_EXE_execution-engine"))
         .arg("--db")
         .arg(db)
         .args(args)
