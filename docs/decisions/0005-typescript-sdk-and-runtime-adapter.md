@@ -4,7 +4,7 @@
 
 ## Context
 
-`kasitek-agent-runtime` is a TypeScript library. Its `ExecutionAdapter` wraps
+`agent-runtime` is a TypeScript library. Its `ExecutionAdapter` wraps
 every model and tool call with `executeStep(context, fn)` and suspends approvals with
 `awaitApproval(context, request)`. The engine is Rust and must stay language-neutral.
 

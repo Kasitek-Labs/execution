@@ -1,4 +1,4 @@
-//! PostgreSQL store for `kasitek-execution-engine`.
+//! PostgreSQL store for `execution-engine`.
 //!
 //! Uses one row per execution for the aggregate and normalized derived tables
 //! for steps, attempts, waits, signals, events, and idempotency keys. Every

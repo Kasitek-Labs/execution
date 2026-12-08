@@ -1,4 +1,4 @@
-//! SQLite store for `kasitek-execution-engine`.
+//! SQLite store for `execution-engine`.
 //!
 //! The aggregate is stored as JSON for atomic transitions, with normalized
 //! derived tables for steps, attempts, waits, signals, events, and idempotency

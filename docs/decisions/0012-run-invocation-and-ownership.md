@@ -69,7 +69,7 @@ the public SSE projection.
 
 ### SDK boundary
 
-- `kasitek-agent-runtime` is the worker execution SDK.
+- `agent-runtime` is the worker execution SDK.
 - The engine worker SDK/adapter is the internal bridge between the runtime loop
   and the engine protocol.
 - The public server client SDK comes later from the server OpenAPI contract.

@@ -8,7 +8,7 @@ the consolidated stack (#9).
 ## Delivered
 
 - `sdk/typescript`: `EngineClient`
-- `DurableExecutionAdapter` for `kasitek-agent-runtime`
+- `DurableExecutionAdapter` for `agent-runtime`
 - Step replay, approval suspension, heartbeat, worker signing
 - End-to-end crash/resume test against the Rust server
 

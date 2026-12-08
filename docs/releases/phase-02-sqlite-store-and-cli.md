@@ -12,7 +12,7 @@ that consolidation. This record preserves the phase-specific PR and evidence.
   events, idempotency keys, workload contracts
 - Atomic state + event commits in one transaction
 - WAL + `synchronous=FULL`; restart-safe
-- `kasitek-engine` CLI: submit, lease, heartbeat, commit, complete, fail, status,
+- `engine` CLI: submit, lease, heartbeat, commit, complete, fail, status,
   events, list, signal, cancel, pause, resume, tick, purge
 
 ## Verification
