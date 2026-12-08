@@ -8,7 +8,7 @@
 
 ## Context
 
-`kasitek-agent-runtime` runs a TypeScript agent loop and wraps every model and tool call in
+`agent-runtime` runs a TypeScript agent loop and wraps every model and tool call in
 `ExecutionAdapter.executeStep(context, fn)`. The engine must make those boundaries durable without
 owning the agent loop, the prompt, or the tool semantics. The engine is also general-purpose:
 payments, pipelines, and background jobs need the same guarantees.

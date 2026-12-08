@@ -1,10 +1,10 @@
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  token: localStorage.getItem("kasitek.engine.token") ?? "",
-  tenant: localStorage.getItem("kasitek.engine.tenant") ?? "default",
-  controls: localStorage.getItem("kasitek.engine.controls") === "1",
-  density: localStorage.getItem("kasitek.engine.density") === "compact" ? "compact" : "timeline",
+  token: localStorage.getItem("engine.token") ?? "",
+  tenant: localStorage.getItem("engine.tenant") ?? "default",
+  controls: localStorage.getItem("engine.controls") === "1",
+  density: localStorage.getItem("engine.density") === "compact" ? "compact" : "timeline",
   executions: [],
   selected: null,
   detail: null,
@@ -122,7 +122,7 @@ function setTab(tab) {
 
 function setDensity(density) {
   state.density = density;
-  localStorage.setItem("kasitek.engine.density", density);
+  localStorage.setItem("engine.density", density);
   if (state.detail) renderDetail();
 }
 
@@ -616,8 +616,8 @@ $("controls").checked = state.controls;
 $("connect").addEventListener("click", async () => {
   state.token = $("token").value.trim();
   state.tenant = $("tenant").value.trim() || "default";
-  localStorage.setItem("kasitek.engine.token", state.token);
-  localStorage.setItem("kasitek.engine.tenant", state.tenant);
+  localStorage.setItem("engine.token", state.token);
+  localStorage.setItem("engine.tenant", state.tenant);
   await loadRuns();
 });
 
@@ -626,7 +626,7 @@ $("search").addEventListener("input", renderRuns);
 $("status").addEventListener("change", renderRuns);
 $("controls").addEventListener("change", () => {
   state.controls = $("controls").checked;
-  localStorage.setItem("kasitek.engine.controls", state.controls ? "1" : "0");
+  localStorage.setItem("engine.controls", state.controls ? "1" : "0");
   if (state.detail) renderDetail();
 });
 

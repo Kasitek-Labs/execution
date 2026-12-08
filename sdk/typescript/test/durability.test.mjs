@@ -17,16 +17,16 @@ const tenant = "e2e-tenant";
 test("runtime run survives a worker crash without repeating committed steps", async (t) => {
   const runtime = await loadRuntime();
   if (!runtime) {
-    t.skip("kasitek-agent-runtime is not available in this checkout");
+    t.skip("agent-runtime is not available in this checkout");
     return;
   }
   const { createAgentRuntime, TerminalRunError } = runtime;
-  const directory = await mkdtemp(join(tmpdir(), "kasitek-engine-e2e-"));
+  const directory = await mkdtemp(join(tmpdir(), "engine-e2e-"));
   const port = 20_000 + Math.floor(Math.random() * 10_000);
   const address = `127.0.0.1:${port}`;
   const server = spawn(
     fileURLToPath(
-      new URL("../../../target/debug/kasitek-engine-server", import.meta.url),
+      new URL("../../../target/debug/engine-server", import.meta.url),
     ),
     [],
     {
@@ -182,7 +182,7 @@ async function waitForHealth(baseUrl) {
 
 async function loadRuntime() {
   for (const candidate of [
-    "kasitek-agent-runtime",
+    "agent-runtime",
     new URL("../../../../agent-runtime/dist/index.js", import.meta.url)
       .href,
   ]) {

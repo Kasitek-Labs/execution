@@ -1,4 +1,4 @@
-//! HTTP server and worker protocol for `kasitek-execution-engine`.
+//! HTTP server and worker protocol for `execution-engine`.
 //!
 //! V1 is single-tenant per deployment, authenticated with a bearer token and an
 //! explicit `x-tenant-id` header. Executions, worker leases, and events all go

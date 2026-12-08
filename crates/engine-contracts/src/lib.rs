@@ -1,5 +1,5 @@
 //! Public contracts and the pure execution state machine for
-//! `kasitek-execution-engine`.
+//! `execution-engine`.
 //!
 //! This crate has no I/O. It defines the durable vocabulary used by the engine,
 //! stores, server, SDKs, and tests.

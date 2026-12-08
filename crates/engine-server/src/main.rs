@@ -20,7 +20,7 @@ use std::net::SocketAddr;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    engine_server::telemetry::init_telemetry("kasitek-engine-server");
+    engine_server::telemetry::init_telemetry("engine-server");
 
     let addr = std::env::var("ENGINE_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_owned());
     let db = std::env::var("ENGINE_DB").unwrap_or_else(|_| "engine.sqlite".to_owned());
@@ -65,7 +65,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             rate_limit_per_minute,
         },
     )?;
-    eprintln!("kasitek-engine-server listening on {addr}");
+    eprintln!("engine-server listening on {addr}");
 
     let address: SocketAddr = addr.parse()?;
     match (

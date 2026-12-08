@@ -33,7 +33,7 @@ export interface DurableExecutionAdapterOptions {
  * wrapped model/tool function.
  */
 export class DurableExecutionAdapter implements ExecutionAdapter {
-  readonly id = "kasitek-engine";
+  readonly id = "engine";
   private committedSteps = 0;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
 
