@@ -10,7 +10,7 @@ use engine_store_sqlite::SqliteStore;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
-#[command(name = "engine", about = "Durable execution engine CLI")]
+#[command(name = "execution-engine", about = "Durable execution engine CLI")]
 struct Cli {
     /// SQLite database path.
     #[arg(long, default_value = "engine.sqlite")]

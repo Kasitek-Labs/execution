@@ -8,7 +8,7 @@ A language-neutral protocol lets TypeScript and future SDKs interact without sha
 
 ## Worker SDK boundary
 
-- `agent-runtime` is the worker execution SDK.
+- `@kasitek/agent-runtime` is the worker execution SDK.
 - The engine worker SDK/adapter is the internal bridge between the runtime loop
   and the engine's run protocol.
 - The public server client SDK is derived from the Agent Server OpenAPI contract,

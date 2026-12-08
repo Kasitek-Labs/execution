@@ -5,7 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-publish = false
+description = "Public contracts and domain types for execution-engine."
+readme = "README.md"
+keywords = ["durable-execution", "workflow", "orchestration", "distributed-systems"]
+categories = ["asynchronous", "development-tools", "web-programming"]
 
 [dependencies]
 serde.workspace = true
