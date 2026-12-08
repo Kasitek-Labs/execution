@@ -4,11 +4,13 @@ An open-source, general-purpose durable execution engine written in Rust for dis
 
 > Design status: **proposed v0.1** — documentation baseline prior to initial implementation.
 
+> Repository: [`iamenochchirima/execution-engine`](https://github.com/iamenochchirima/execution-engine). Crate, binary, and SDK package names are unchanged by the repository rename.
+
 ## Implementation
 
 Current milestone: **Phase 0–9** — the full V1 implementation plan plus hardening: core semantics, SQLite + PostgreSQL stores, CLI, HTTP/worker protocol, Rust/TypeScript clients, run inspector, workload contracts/deploy impact, execution trees/state/budgets, signed workers, tenant payload redaction/encryption, TLS, OTel export, and approval reminders.
 
-- Linear: [KasiTek Execution Engine — V1 Implementation](https://linear.app/kasitek/project/execution-engine-v1-implementation-08231f027ab2)
+- Linear: [KasiTek Execution Engine — V1 Implementation](https://linear.app/kasitek/project/kasitek-execution-engine-v1-implementation-08231f027ab2)
 - Stash note: `e74a2d2f-2e27-4a06-8472-25f9bdacada9`
 - Crates: `engine-contracts`, `engine-core`, `engine-store-sqlite`, `engine-store-postgres`, `engine-server`, `engine-client`, `engine-cli`
 - TypeScript SDK: [`sdk/typescript`](sdk/typescript) — client and `DurableExecutionAdapter`
@@ -16,6 +18,12 @@ Current milestone: **Phase 0–9** — the full V1 implementation plan plus hard
 - Operations: [backup/restore](docs/operations/backup-restore.md), [security and limits](docs/operations/security.md)
 - The engine is Rust. The TypeScript SDK is a worker-side client and `ExecutionAdapter`, not the engine.
 - Worker model: engine leases/invokes a **run**, the runtime loop executes in-process and journals steps through an SDK journal context; per-step HTTP is a debug surface, not the target. Conversation/session state stays in Agent Server. See [ADR 0012](docs/decisions/0012-run-invocation-and-ownership.md).
+
+## Related repositories
+
+- [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — worker-side TypeScript agent loop and `ExecutionAdapter`.
+- [`agent-server`](https://github.com/iamenochchirima/agent-server) — API/worker server that dispatches runs to the engine.
+- [`evals`](https://github.com/iamenochchirima/evals) — standalone evaluation harness for agents.
 
 ```bash
 cargo test --workspace
