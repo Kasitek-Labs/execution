@@ -21,12 +21,12 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/iamenochchirima/execution-engine.git",
+    "url": "git+https://github.com/Kasitek-Labs/execution-engine.git",
     "directory": "sdk/typescript"
   },
-  "homepage": "https://github.com/iamenochchirima/execution-engine#readme",
+  "homepage": "https://github.com/Kasitek-Labs/execution-engine#readme",
   "bugs": {
-    "url": "https://github.com/iamenochchirima/execution-engine/issues"
+    "url": "https://github.com/Kasitek-Labs/execution-engine/issues"
   },
   "publishConfig": {
     "access": "public"
