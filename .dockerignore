@@ -1,0 +1,6 @@
+.git
+target
+sdk/typescript/node_modules
+sdk/typescript/dist
+*.db
+*.sqlite
