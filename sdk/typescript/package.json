@@ -1,9 +1,12 @@
 {
   "name": "@kasitek/execution-engine-client",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "TypeScript client and runtime execution adapter for execution-engine",
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

@@ -1,0 +1,17 @@
+FROM rust:1.91-bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN cargo build --release -p engine-server
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl \
+  && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/release/engine-server /usr/local/bin/engine-server
+LABEL org.opencontainers.image.source="https://github.com/Kasitek-Labs/execution-engine" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.description="Durable execution engine server by KasiTek Labs"
+ENV ENGINE_ADDR=0.0.0.0:8080
+EXPOSE 8080
+CMD ["engine-server"]
