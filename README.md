@@ -189,6 +189,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - [Security and limits](docs/operations/security.md)
 - [Architecture decisions](docs/decisions/README.md)
 
+- [Security policy](SECURITY.md)
+
 ## Related repositories
 
 - [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — worker-side TypeScript agent loop and `ExecutionAdapter`.
