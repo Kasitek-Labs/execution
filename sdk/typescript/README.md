@@ -3,7 +3,7 @@
 Worker-side client and runtime `ExecutionAdapter` for `execution-engine`.
 
 The engine is Rust. This package only talks to it over HTTP and makes the
-`agent-runtime` loop durable.
+`@kasitek/agent-runtime` loop durable.
 
 ## Build
 
@@ -21,8 +21,8 @@ steps are not repeated.
 ## Usage
 
 ```ts
-import { createAgentRuntime, ApprovalSuspensionSignal } from "agent-runtime";
-import { DurableExecutionAdapter, EngineClient } from "execution-engine-client";
+import { createAgentRuntime, ApprovalSuspensionSignal } from "@kasitek/agent-runtime";
+import { DurableExecutionAdapter, EngineClient } from "@kasitek/execution-engine-client";
 
 const client = new EngineClient({
   baseUrl: "http://127.0.0.1:8080",

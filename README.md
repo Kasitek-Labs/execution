@@ -19,8 +19,8 @@ The engine accepts runs, leases them to workers, records committed steps in a jo
 Attach a TypeScript worker to the engine and run a durable agent loop.
 
 ```typescript
-import { ApprovalSuspensionSignal, createAgentRuntime } from "agent-runtime";
-import { DurableExecutionAdapter, EngineClient } from "execution-engine-client";
+import { ApprovalSuspensionSignal, createAgentRuntime } from "@kasitek/agent-runtime";
+import { DurableExecutionAdapter, EngineClient } from "@kasitek/execution-engine-client";
 
 const client = new EngineClient({
   baseUrl: "http://127.0.0.1:8080",
@@ -81,7 +81,8 @@ Use the Execution Engine on its own or alongside these projects.
 
 ## Documentation
 
-See the [documentation](docs/README.md) for architecture, crash recovery, operations, security, and backup guides.
+- [Documentation](docs/README.md) — architecture, crash recovery, operations, security, and backup guides.
+- [Security policy](SECURITY.md)
 
 ## Contributing
 
