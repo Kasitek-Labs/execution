@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "TypeScript client and runtime execution adapter for kasitek-execution-engine",
+  "description": "TypeScript client and runtime execution adapter for execution-engine",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

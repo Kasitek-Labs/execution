@@ -183,7 +183,7 @@ async function waitForHealth(baseUrl) {
 async function loadRuntime() {
   for (const candidate of [
     "kasitek-agent-runtime",
-    new URL("../../../../kasitek-agent-runtime/dist/index.js", import.meta.url)
+    new URL("../../../../agent-runtime/dist/index.js", import.meta.url)
       .href,
   ]) {
     try {

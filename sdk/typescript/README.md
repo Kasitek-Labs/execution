@@ -1,6 +1,6 @@
 # TypeScript SDK
 
-Worker-side client and runtime `ExecutionAdapter` for `kasitek-execution-engine`.
+Worker-side client and runtime `ExecutionAdapter` for `execution-engine`.
 
 The engine is Rust. This package only talks to it over HTTP and makes the
 `kasitek-agent-runtime` loop durable.
