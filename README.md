@@ -8,7 +8,7 @@ An open-source, general-purpose durable execution engine written in Rust for dis
 
 Current milestone: **Phase 0–9** — the full V1 implementation plan plus hardening: core semantics, SQLite + PostgreSQL stores, CLI, HTTP/worker protocol, Rust/TypeScript clients, run inspector, workload contracts/deploy impact, execution trees/state/budgets, signed workers, tenant payload redaction/encryption, TLS, OTel export, and approval reminders.
 
-- Linear: [KasiTek Execution Engine — V1 Implementation](https://linear.app/kasitek/project/execution-engine-v1-implementation-08231f027ab2)
+- Linear: [KasiTek Execution Engine — V1 Implementation](https://linear.app/kasitek/project/kasitek-execution-engine-v1-implementation-08231f027ab2)
 - Stash note: `e74a2d2f-2e27-4a06-8472-25f9bdacada9`
 - Crates: `engine-contracts`, `engine-core`, `engine-store-sqlite`, `engine-store-postgres`, `engine-server`, `engine-client`, `engine-cli`
 - TypeScript SDK: [`sdk/typescript`](sdk/typescript) — client and `DurableExecutionAdapter`
