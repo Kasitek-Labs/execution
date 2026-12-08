@@ -4,7 +4,7 @@
 
 `execution-engine` is a Rust engine for long-running, crash-safe workloads. A client submits a run. A worker leases it, executes steps, and journals each committed result. If the worker dies, another worker resumes from the journal instead of repeating committed work.
 
-It is general-purpose — background jobs, payments, pipelines, agent workers — and ships with a first-class TypeScript SDK for making an [`@kasitek/agent-runtime`](https://github.com/iamenochchirima/agent-runtime) loop durable.
+It is general-purpose — background jobs, payments, pipelines, agent workers — and ships with a first-class TypeScript SDK for making an [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) loop durable.
 
 ## Where it fits
 
@@ -48,7 +48,7 @@ flowchart TB
   class ENGINE current
 ```
 
-In engine mode, `agent-server` submits the run. The engine leases it to an `agent-server` worker, and the worker runs the `@kasitek/agent-runtime` loop through the engine’s TypeScript SDK.
+In engine mode, `agent-server` submits the run. The engine leases it to an `agent-server` worker, and the worker runs the `agent-runtime` loop through the engine’s TypeScript SDK.
 
 ## Why it exists
 
@@ -191,6 +191,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Related repositories
 
-- [`@kasitek/agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — worker-side TypeScript agent loop and `ExecutionAdapter`.
+- [`agent-runtime`](https://github.com/iamenochchirima/agent-runtime) — worker-side TypeScript agent loop and `ExecutionAdapter`.
 - [`agent-server`](https://github.com/iamenochchirima/agent-server) — API/worker control plane that dispatches runs to the engine.
 - [`evals`](https://github.com/iamenochchirima/evals) — evaluation harness for measuring agent quality.
