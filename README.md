@@ -4,7 +4,6 @@ An open-source, general-purpose durable execution engine written in Rust for dis
 
 > Design status: **proposed v0.1** — documentation baseline prior to initial implementation.
 
-> Repository: [`iamenochchirima/execution-engine`](https://github.com/iamenochchirima/execution-engine). Crate, binary, and SDK package names are unchanged by the repository rename.
 
 ## Implementation
 
