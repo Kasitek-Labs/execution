@@ -76,7 +76,7 @@ Use the Execution Engine on its own or alongside these projects.
 | Project | Description |
 |---|---|
 | [Agent Runtime](https://github.com/Kasitek-Labs/agent-runtime) | Lightweight TypeScript runtime for building and running AI agents. |
-| [Agent Server](https://github.com/Kasitek-Labs/agent-server) | Deploy and manage agents through a standalone server. |
+| [KasiTek Agents](https://github.com/Kasitek-Labs/agents) | Self-hostable platform for deploying, managing, and operating AI agents. |
 | [Evals](https://github.com/Kasitek-Labs/evals) | Evaluate agent behaviour, reliability, and performance. |
 
 ## Documentation
