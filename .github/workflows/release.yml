@@ -29,7 +29,7 @@ jobs:
           node-version: 24
           cache: pnpm
           cache-dependency-path: sdk/typescript/pnpm-lock.yaml
-      - run: cargo build -p engine-server
+      - run: cargo build -p kasitek-execution-server
       - run: pnpm install --frozen-lockfile && pnpm build && pnpm test
         working-directory: sdk/typescript
 
@@ -44,13 +44,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build release binaries
-        run: cargo build --release -p engine-server -p engine-cli
+        run: cargo build --release -p kasitek-execution-server -p kasitek-execution-cli
       - name: Package release archive
         run: |
           TAG="${GITHUB_REF_NAME}"
           mkdir -p release-artifacts
-          tar -czf "release-artifacts/execution-engine-${TAG}-x86_64-unknown-linux-gnu.tar.gz" \
-            -C target/release engine-server execution-engine
+          tar -czf "release-artifacts/kasitek-execution-${TAG}-x86_64-unknown-linux-gnu.tar.gz" \
+            -C target/release kasitek-execution-server kasitek-execution
           (cd release-artifacts && sha256sum *.tar.gz > SHA256SUMS.txt)
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -62,7 +62,7 @@ jobs:
 
   docker:
     needs: verify
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -80,7 +80,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/kasitek-labs/execution-engine
+          images: ghcr.io/kasitek-labs/execution
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -98,7 +98,7 @@ jobs:
           cache-to: type=gha,mode=max
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-name: ghcr.io/kasitek-labs/execution-engine
+          subject-name: ghcr.io/kasitek-labs/execution
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
@@ -122,14 +122,14 @@ jobs:
           cache-dependency-path: sdk/typescript/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile && pnpm build
         working-directory: sdk/typescript
-      - name: Publish @kasitek/execution-engine-client
+      - name: Publish @kasitek/execution-client
         working-directory: sdk/typescript
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          if npm view "@kasitek/execution-engine-client@${VERSION}" version >/dev/null 2>&1; then
-            echo "@kasitek/execution-engine-client@${VERSION} is already published on npm; skipping."
+          if npm view "@kasitek/execution-client@${VERSION}" version >/dev/null 2>&1; then
+            echo "@kasitek/execution-client@${VERSION} is already published on npm; skipping."
             exit 0
           fi
           npm publish --provenance --access public
@@ -153,14 +153,14 @@ jobs:
             exit 0
           fi
           VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
-          if curl -fsS -H "User-Agent: kasitek-release" "https://crates.io/api/v1/crates/engine-contracts/${VERSION}" >/dev/null 2>&1; then
-            echo "engine-contracts@${VERSION} already published; skipping."
+          if curl -fsS -H "User-Agent: kasitek-release" "https://crates.io/api/v1/crates/kasitek-execution-contracts/${VERSION}" >/dev/null 2>&1; then
+            echo "kasitek-execution-contracts@${VERSION} already published; skipping."
           else
-            cargo publish -p engine-contracts
+            cargo publish -p kasitek-execution-contracts
             sleep 25
           fi
-          if curl -fsS -H "User-Agent: kasitek-release" "https://crates.io/api/v1/crates/engine-client/${VERSION}" >/dev/null 2>&1; then
-            echo "engine-client@${VERSION} already published; skipping."
+          if curl -fsS -H "User-Agent: kasitek-release" "https://crates.io/api/v1/crates/kasitek-execution-client/${VERSION}" >/dev/null 2>&1; then
+            echo "kasitek-execution-client@${VERSION} already published; skipping."
           else
-            cargo publish -p engine-client
+            cargo publish -p kasitek-execution-client
           fi

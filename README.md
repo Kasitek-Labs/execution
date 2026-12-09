@@ -1,4 +1,4 @@
-# KasiTek Labs Execution Engine
+# KasiTek Execution
 
 A durable, open-source execution engine for long-running workloads.
 
@@ -19,8 +19,8 @@ The engine accepts runs, leases them to workers, records committed steps in a jo
 Attach a TypeScript worker to the engine and run a durable agent loop.
 
 ```typescript
-import { ApprovalSuspensionSignal, createAgentRuntime } from "@kasitek/agent-runtime";
-import { DurableExecutionAdapter, EngineClient } from "@kasitek/execution-engine-client";
+import { ApprovalSuspensionSignal, createAgentRuntime } from "@kasitek/runtime";
+import { DurableExecutionAdapter, EngineClient } from "@kasitek/execution-client";
 
 const client = new EngineClient({
   baseUrl: "http://127.0.0.1:8080",
@@ -55,16 +55,16 @@ ENGINE_ADDR=127.0.0.1:8080 \
 ENGINE_DB=engine.sqlite \
 ENGINE_AUTH_TOKEN=dev-token \
 ENGINE_TENANT_ID=default \
-cargo run -p engine-server
+cargo run -p kasitek-execution-server
 ```
 
 Submit and lease a run with the CLI:
 
 ```bash
-cargo run -p engine-cli -- --db engine.sqlite submit \
+cargo run -p kasitek-execution-cli -- --db engine.sqlite submit \
   --id exec-1 --workload demo --input '{"hello":"world"}'
 
-cargo run -p engine-cli -- --db engine.sqlite lease --worker cli-worker
+cargo run -p kasitek-execution-cli -- --db engine.sqlite lease --worker cli-worker
 ```
 
 Open the run inspector at `http://127.0.0.1:8080/ui` using the token above and tenant `default`. For PostgreSQL, set `DATABASE_URL` instead of `ENGINE_DB`.
@@ -75,7 +75,7 @@ Use the Execution Engine on its own or alongside these projects.
 
 | Project | Description |
 |---|---|
-| [Agent Runtime](https://github.com/Kasitek-Labs/agent-runtime) | Lightweight TypeScript runtime for building and running AI agents. |
+| [KasiTek Runtime](https://github.com/Kasitek-Labs/runtime) | Lightweight TypeScript runtime for building and running AI agents. |
 | [KasiTek Agents](https://github.com/Kasitek-Labs/agents) | Self-hostable platform for deploying, managing, and operating AI agents. |
 | [Evals](https://github.com/Kasitek-Labs/evals) | Evaluate agent behaviour, reliability, and performance. |
 

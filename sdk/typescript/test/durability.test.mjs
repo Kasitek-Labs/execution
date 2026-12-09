@@ -17,7 +17,7 @@ const tenant = "e2e-tenant";
 test("runtime run survives a worker crash without repeating committed steps", async (t) => {
   const runtime = await loadRuntime();
   if (!runtime) {
-    t.skip("agent-runtime is not available in this checkout");
+    t.skip("@kasitek/runtime is not available in this checkout");
     return;
   }
   const { createAgentRuntime, TerminalRunError } = runtime;
@@ -26,7 +26,7 @@ test("runtime run survives a worker crash without repeating committed steps", as
   const address = `127.0.0.1:${port}`;
   const server = spawn(
     fileURLToPath(
-      new URL("../../../target/debug/engine-server", import.meta.url),
+      new URL("../../../target/debug/kasitek-execution-server", import.meta.url),
     ),
     [],
     {
@@ -182,8 +182,8 @@ async function waitForHealth(baseUrl) {
 
 async function loadRuntime() {
   for (const candidate of [
-    "@kasitek/agent-runtime",
-    new URL("../../../../agent-runtime/dist/index.js", import.meta.url)
+    "@kasitek/runtime",
+    new URL("../../../../runtime/dist/index.js", import.meta.url)
       .href,
   ]) {
     try {

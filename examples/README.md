@@ -5,7 +5,7 @@ Start the server with a SQLite database:
 ```bash
 ENGINE_ADDR=127.0.0.1:8080 ENGINE_DB=/tmp/engine.sqlite \
   ENGINE_AUTH_TOKEN=dev-token ENGINE_TENANT_ID=default \
-  cargo run -p engine-server
+  cargo run -p kasitek-execution-server
 ```
 
 The examples use `jq` to pull values out of responses.

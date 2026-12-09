@@ -1,0 +1,19 @@
+[package]
+name = "kasitek-execution-contracts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Public contracts and domain types for KasiTek Execution."
+readme = "README.md"
+keywords = ["durable-execution", "workflow", "orchestration", "distributed-systems"]
+categories = ["asynchronous", "development-tools", "web-programming"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

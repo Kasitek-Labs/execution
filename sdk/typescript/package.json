@@ -1,11 +1,12 @@
 {
-  "name": "@kasitek/execution-engine-client",
+  "name": "@kasitek/execution-client",
   "version": "0.1.0",
   "type": "module",
-  "description": "TypeScript client and runtime execution adapter for execution-engine",
+  "description": "TypeScript client and runtime execution adapter for KasiTek Execution",
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "exports": {
     ".": {
@@ -24,12 +25,12 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Kasitek-Labs/execution-engine.git",
+    "url": "git+https://github.com/Kasitek-Labs/execution.git",
     "directory": "sdk/typescript"
   },
-  "homepage": "https://github.com/Kasitek-Labs/execution-engine#readme",
+  "homepage": "https://github.com/Kasitek-Labs/execution#readme",
   "bugs": {
-    "url": "https://github.com/Kasitek-Labs/execution-engine/issues"
+    "url": "https://github.com/Kasitek-Labs/execution/issues"
   },
   "publishConfig": {
     "access": "public"

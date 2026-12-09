@@ -1,9 +1,9 @@
 # TypeScript SDK
 
-Worker-side client and runtime `ExecutionAdapter` for `execution-engine`.
+Worker-side client and runtime `ExecutionAdapter` for KasiTek Execution.
 
 The engine is Rust. This package only talks to it over HTTP and makes the
-`@kasitek/agent-runtime` loop durable.
+`@kasitek/runtime` loop durable.
 
 ## Build
 
@@ -13,7 +13,7 @@ pnpm build
 pnpm test
 ```
 
-`pnpm test` starts the compiled Rust server (`target/debug/engine-server`),
+`pnpm test` starts the compiled Rust server (`target/debug/kasitek-execution-server`),
 runs a scripted agent through the engine, crashes the worker after a committed
 tool step, resumes with the same `runId`, and proves the committed model/tool
 steps are not repeated.
@@ -21,8 +21,8 @@ steps are not repeated.
 ## Usage
 
 ```ts
-import { createAgentRuntime, ApprovalSuspensionSignal } from "@kasitek/agent-runtime";
-import { DurableExecutionAdapter, EngineClient } from "@kasitek/execution-engine-client";
+import { createAgentRuntime, ApprovalSuspensionSignal } from "@kasitek/runtime";
+import { DurableExecutionAdapter, EngineClient } from "@kasitek/execution-client";
 
 const client = new EngineClient({
   baseUrl: "http://127.0.0.1:8080",
