@@ -527,112 +527,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "engine-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "engine-contracts",
- "engine-core",
- "engine-store-sqlite",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "engine-client"
-version = "0.1.0"
-dependencies = [
- "engine-contracts",
- "hex",
- "hmac",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "engine-contracts"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "engine-core"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "engine-contracts",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "engine-server"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "async-trait",
- "axum",
- "axum-server",
- "base64 0.22.1",
- "engine-client",
- "engine-contracts",
- "engine-core",
- "engine-store-postgres",
- "engine-store-sqlite",
- "futures-util",
- "hex",
- "hmac",
- "opentelemetry",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
- "regex",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2",
- "subtle",
- "tempfile",
- "tokio",
- "tower",
- "tracing",
- "tracing-opentelemetry",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "engine-store-postgres"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "engine-contracts",
- "engine-core",
- "serde_json",
- "sqlx",
- "tokio",
-]
-
-[[package]]
-name = "engine-store-sqlite"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "engine-contracts",
- "engine-core",
- "rusqlite",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1277,6 +1171,112 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kasitek-execution-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "kasitek-execution-contracts",
+ "kasitek-execution-core",
+ "kasitek-execution-store-sqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "kasitek-execution-client"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hmac",
+ "kasitek-execution-contracts",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "kasitek-execution-contracts"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "kasitek-execution-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "kasitek-execution-contracts",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "kasitek-execution-server"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "async-trait",
+ "axum",
+ "axum-server",
+ "base64 0.22.1",
+ "futures-util",
+ "hex",
+ "hmac",
+ "kasitek-execution-client",
+ "kasitek-execution-contracts",
+ "kasitek-execution-core",
+ "kasitek-execution-store-postgres",
+ "kasitek-execution-store-sqlite",
+ "opentelemetry",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "kasitek-execution-store-postgres"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "kasitek-execution-contracts",
+ "kasitek-execution-core",
+ "serde_json",
+ "sqlx",
+ "tokio",
+]
+
+[[package]]
+name = "kasitek-execution-store-sqlite"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "kasitek-execution-contracts",
+ "kasitek-execution-core",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

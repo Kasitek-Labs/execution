@@ -1,0 +1,22 @@
+[package]
+name = "kasitek-execution-store-sqlite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+kasitek-execution-contracts = { path = "../kasitek-execution-contracts" }
+kasitek-execution-core = { path = "../kasitek-execution-core" }
+async-trait.workspace = true
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

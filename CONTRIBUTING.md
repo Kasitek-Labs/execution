@@ -1,12 +1,12 @@
-# Contributing to KasiTek Labs Execution Engine
+# Contributing to KasiTek Execution
 
-Thanks for your interest in contributing to **KasiTek Labs Execution Engine**.
+Thanks for your interest in contributing to **KasiTek Execution**.
 
 This project follows the [KasiTek Labs Code of Conduct](https://github.com/Kasitek-Labs/.github/blob/main/CODE_OF_CONDUCT.md).
 
 ## Finding something to work on
 
-- Browse open issues on the [contribute page](https://github.com/Kasitek-Labs/execution-engine/contribute) (`good first issue` and `help wanted`).
+- Browse open issues on the [contribute page](https://github.com/Kasitek-Labs/execution/contribute) (`good first issue` and `help wanted`).
 - For questions, architecture ideas, or protocol changes, start a thread in [KasiTek Labs Discussions](https://github.com/orgs/Kasitek-Labs/discussions) before opening a large PR.
 - Comment on an issue before starting work so efforts aren't duplicated.
 
@@ -15,8 +15,8 @@ This project follows the [KasiTek Labs Code of Conduct](https://github.com/Kasit
 Requires a current stable **Rust** toolchain (`cargo`, `rustfmt`, `clippy`). For TypeScript SDK work, also install **Node.js 24+** and **pnpm 10+**.
 
 ```bash
-git clone https://github.com/Kasitek-Labs/execution-engine.git
-cd execution-engine
+git clone https://github.com/Kasitek-Labs/execution.git
+cd execution
 cargo build --workspace
 ```
 
@@ -43,7 +43,7 @@ For PostgreSQL integration tests, point `TEST_DATABASE_URL` at a dedicated test 
 
 ```bash
 TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/engine_test \
-cargo test -p engine-store-postgres --test postgres -- --ignored
+cargo test -p kasitek-execution-store-postgres --test postgres -- --ignored
 ```
 
 ## Architecture & guidelines

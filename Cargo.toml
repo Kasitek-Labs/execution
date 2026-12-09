@@ -1,20 +1,20 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/engine-contracts",
-    "crates/engine-core",
-    "crates/engine-store-sqlite",
-    "crates/engine-store-postgres",
-    "crates/engine-server",
-    "crates/engine-client",
-    "crates/engine-cli",
+    "crates/kasitek-execution-contracts",
+    "crates/kasitek-execution-core",
+    "crates/kasitek-execution-store-sqlite",
+    "crates/kasitek-execution-store-postgres",
+    "crates/kasitek-execution-server",
+    "crates/kasitek-execution-client",
+    "crates/kasitek-execution-cli",
 ]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/Kasitek-Labs/execution-engine"
+repository = "https://github.com/Kasitek-Labs/execution"
 rust-version = "1.91"
 
 [workspace.dependencies]
