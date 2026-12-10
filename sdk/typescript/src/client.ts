@@ -105,6 +105,22 @@ export class EngineClient {
     return this.post(`/v1/executions/${encodeURIComponent(id)}/resume`, {});
   }
 
+  /** Operator retry of a terminally failed execution (committed steps replay). */
+  async retry(id: string): Promise<Execution> {
+    return this.post(`/v1/executions/${encodeURIComponent(id)}/retry`, {});
+  }
+
+  /** Permanently purge a terminal execution and its journal. */
+  async purge(id: string): Promise<void> {
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/v1/executions/${encodeURIComponent(id)}`,
+      { method: "DELETE", headers: this.headers() },
+    );
+    if (!response.ok) {
+      throw new EngineApiError(response.status, await response.text());
+    }
+  }
+
   async signal(id: string, name: string, payload: JsonValue): Promise<Execution> {
     return this.post(`/v1/executions/${encodeURIComponent(id)}/signals`, {
       name,

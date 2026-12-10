@@ -660,3 +660,81 @@ async fn protocol_advertisement_and_registration_negotiation() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn operator_retry_and_purge_lifecycle() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+
+    let execution_id = ExecutionId::from("exec-retry-purge");
+    client
+        .submit(&submit("exec-retry-purge"))
+        .await
+        .expect("submit");
+    let lease = client
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+
+    // Terminal failure (non-retryable error), then operator retry.
+    let failed = client
+        .fail(
+            &lease,
+            &kasitek_execution_contracts::ExecutionError::terminal(
+                "BOOM",
+                "terminal operator test failure",
+            ),
+        )
+        .await
+        .expect("fail");
+    assert_eq!(
+        failed.status,
+        kasitek_execution_contracts::ExecutionStatus::Failed
+    );
+
+    let retried = client.retry(&execution_id).await.expect("retry");
+    assert_eq!(
+        retried.status,
+        kasitek_execution_contracts::ExecutionStatus::Ready
+    );
+
+    // Purge is rejected while non-terminal.
+    let purge_err = client.purge_execution(&execution_id).await;
+    assert!(purge_err.is_err(), "purge of ready execution must fail");
+
+    // Lease again (new attempt), commit and complete.
+    let lease2 = client
+        .lease(&WorkerId::from("worker-2"), 30_000)
+        .await
+        .expect("lease2")
+        .expect("work2");
+    assert_ne!(lease2.attempt_id, lease.attempt_id);
+    client
+        .commit(
+            &lease2,
+            &StepKey::from("step-after-retry"),
+            &StepKind::from("task"),
+            &json!({}),
+            &json!({ "ok": true }),
+        )
+        .await
+        .expect("commit after retry");
+    let completed = client
+        .complete(&lease2, &json!({ "done": true }))
+        .await
+        .expect("complete");
+    assert_eq!(
+        completed.status,
+        kasitek_execution_contracts::ExecutionStatus::Completed
+    );
+
+    // Terminal purge removes the execution entirely.
+    client
+        .purge_execution(&execution_id)
+        .await
+        .expect("purge terminal");
+    assert!(client.get(&execution_id).await.is_err());
+
+    handle.abort();
+}

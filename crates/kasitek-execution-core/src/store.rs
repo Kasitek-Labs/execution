@@ -38,6 +38,8 @@ pub trait Store: Send {
         lease_ms: u64,
     ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError>;
     async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError>;
+    /// Remove an execution and all of its dependent rows/records.
+    async fn delete(&self, id: &ExecutionId) -> Result<(), EngineError>;
     async fn get_contract(
         &self,
         workload: &str,
@@ -183,6 +185,13 @@ impl Store for InMemoryStore {
             }
         }
         Ok(None)
+    }
+
+    async fn delete(&self, id: &ExecutionId) -> Result<(), EngineError> {
+        let mut inner = self.lock();
+        inner.executions.remove(id);
+        inner.idempotency.retain(|_, v| v != id);
+        Ok(())
     }
 
     async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
