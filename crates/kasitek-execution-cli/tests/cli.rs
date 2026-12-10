@@ -102,3 +102,54 @@ fn cli_round_trip() {
         vec!["accepted", "ready", "leased", "step_committed", "completed"]
     );
 }
+
+fn run_raw(db: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_kasitek-execution"))
+        .arg("--db")
+        .arg(db)
+        .args(args)
+        .output()
+        .expect("run CLI")
+}
+
+#[test]
+fn missing_execution_exits_1_with_json_error_on_stderr() {
+    let directory = tempdir().expect("tempdir");
+    let db = directory.path().join("engine.sqlite");
+    let output = run_raw(&db, &["status", "does-not-exist"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty(), "errors must not pollute stdout");
+    let stderr: Value = serde_json::from_slice(&output.stderr).expect("stderr JSON");
+    assert_eq!(stderr["error"]["code"], "NOT_FOUND");
+}
+
+#[test]
+fn invalid_json_argument_exits_2_with_usage_error() {
+    let directory = tempdir().expect("tempdir");
+    let db = directory.path().join("engine.sqlite");
+    let output = run_raw(
+        &db,
+        &[
+            "submit",
+            "--id",
+            "exec-bad-json",
+            "--workload",
+            "agent",
+            "--input",
+            "{not json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(2));
+    let stderr: Value = serde_json::from_slice(&output.stderr).expect("stderr JSON");
+    assert_eq!(stderr["error"]["code"], "USAGE");
+}
+
+#[test]
+fn successful_command_exits_0_with_json_on_stdout() {
+    let directory = tempdir().expect("tempdir");
+    let db = directory.path().join("engine.sqlite");
+    let output = run_raw(&db, &["list"]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout: Value = serde_json::from_slice(&output.stdout).expect("stdout JSON");
+    assert!(stdout.is_array());
+}
