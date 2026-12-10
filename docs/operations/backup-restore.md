@@ -45,6 +45,28 @@ curl -X POST http://127.0.0.1:8080/v1/admin/purge \
 This removes the execution, journal, attempts, waits, signals, events, and its
 idempotency keys. Run it from a scheduled job after the retention window.
 
+For a local SQLite store, the equivalent CLI sweep is scripted:
+
+```bash
+ENGINE_DB=engine.sqlite RETENTION_DAYS=30 bash scripts/retention.sh
+# e.g. nightly cron: 0 3 * * *  cd /opt/execution && ENGINE_DB=/srv/engine.sqlite RETENTION_DAYS=30 scripts/retention.sh
+```
+
+## Scripted backup / restore / drill
+
+```bash
+# SQLite (ENGINE_DB) or PostgreSQL (DATABASE_URL), timestamped + SHA-256 checksummed
+ENGINE_DB=engine.sqlite bash scripts/backup.sh ./backups
+DATABASE_URL=postgres://... bash scripts/backup.sh ./backups
+
+# Restore (stop the server first; checksum verified when present)
+bash scripts/restore.sh backups/engine-<stamp>.sqlite /srv/engine.sqlite
+DATABASE_URL=postgres://... bash scripts/restore.sh backups/engine-<stamp>.dump
+
+# Restore drill: seed -> backup -> restore -> verify original execution intact
+bash scripts/drill.sh   # also runs in CI (test job)
+```
+
 ## Restore verification
 
 1. Start the engine against the restored database.
