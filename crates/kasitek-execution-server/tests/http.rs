@@ -602,3 +602,61 @@ async fn batch_commit_registration_and_protocol_trace() {
     assert_eq!(events.matches("\"type\":\"step_committed\"").count(), 2);
     handle.abort();
 }
+
+#[tokio::test]
+async fn protocol_advertisement_and_registration_negotiation() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+
+    let info = client.protocol().await.expect("protocol info");
+    assert_eq!(info.supported_versions, vec![1]);
+    assert_eq!(info.preferred_version, 1);
+    assert_eq!(info.minimum_supported_version, 1);
+
+    // Rust client registration negotiates the current version.
+    let registration = client
+        .register_worker(
+            &WorkerId::from("worker-negotiate"),
+            vec!["echo".to_string()],
+        )
+        .await
+        .expect("register_worker");
+    assert_eq!(registration.protocol_version, 1);
+    assert_eq!(registration.worker_id.as_str(), "worker-negotiate");
+
+    let http = reqwest::Client::new();
+    let authed = |req: reqwest::RequestBuilder| {
+        req.header("authorization", "Bearer test-token")
+            .header("x-tenant-id", "test-tenant")
+            .header("content-type", "application/json")
+    };
+
+    // Legacy registration without a version assumes current.
+    let legacy = authed(http.post(format!("{base_url}/v1/worker/register")))
+        .json(&json!({ "worker_id": "worker-legacy", "capabilities": [] }))
+        .send()
+        .await
+        .expect("legacy register");
+    assert_eq!(legacy.status(), 200);
+    let legacy_body: serde_json::Value = legacy.json().await.expect("legacy body");
+    assert_eq!(legacy_body["protocol_version"], 1);
+
+    // Future version is rejected with a typed mismatch error.
+    let future = authed(http.post(format!("{base_url}/v1/worker/register")))
+        .json(&json!({
+            "worker_id": "worker-future",
+            "capabilities": [],
+            "protocol_version": 999
+        }))
+        .send()
+        .await
+        .expect("future register");
+    assert_eq!(future.status(), 426);
+    let future_text = future.text().await.expect("future body");
+    assert!(
+        future_text.contains("PROTOCOL_MISMATCH"),
+        "expected PROTOCOL_MISMATCH in: {future_text}"
+    );
+
+    handle.abort();
+}

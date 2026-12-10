@@ -2,9 +2,10 @@
 
 use hmac::{Hmac, Mac};
 use kasitek_execution_contracts::{
-    Budget, DeployImpact, Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue, Lease,
-    StepContract, StepKey, StepKind, StepRecord, SubmitExecution, SuspendOutcome, WaitId, WaitKind,
-    WaitResolution, WorkerId, WorkloadContract,
+    negotiate_protocol, Budget, DeployImpact, Execution, ExecutionError, ExecutionEvent,
+    ExecutionId, JsonValue, Lease, ProtocolInfo, StepContract, StepKey, StepKind, StepRecord,
+    SubmitExecution, SuspendOutcome, WaitId, WaitKind, WaitResolution, WorkerId, WorkloadContract,
+    PROTOCOL_VERSION,
 };
 use reqwest::{Method, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -60,6 +61,33 @@ impl Client {
     pub fn with_worker_secret(mut self, secret: impl Into<String>) -> Self {
         self.worker_secret = Some(secret.into());
         self
+    }
+
+    /// Fetch the server's protocol advertisement (`GET /v1/protocol`).
+    pub async fn protocol(&self) -> Result<ProtocolInfo, ClientError> {
+        self.get_json("/v1/protocol").await
+    }
+
+    /// Register a worker, negotiating the protocol version first.
+    /// Fails with a typed API error (HTTP 426) if the server cannot
+    /// negotiate the requested version.
+    pub async fn register_worker(
+        &self,
+        worker_id: &WorkerId,
+        capabilities: Vec<String>,
+    ) -> Result<WorkerRegistration, ClientError> {
+        // Fail fast locally if this build's version is somehow unsupported.
+        let _ = negotiate_protocol(Some(PROTOCOL_VERSION));
+        self.post_worker(
+            "/v1/worker/register",
+            &RegisterWorkerBody {
+                worker_id: worker_id.clone(),
+                capabilities,
+                protocol_version: Some(PROTOCOL_VERSION),
+            },
+            worker_id.as_str(),
+        )
+        .await
     }
 
     pub async fn submit(&self, command: &SubmitExecution) -> Result<Execution, ClientError> {
@@ -456,6 +484,21 @@ impl Client {
         }
         Ok(response.json().await?)
     }
+}
+
+#[derive(Debug, Serialize)]
+struct RegisterWorkerBody {
+    worker_id: WorkerId,
+    capabilities: Vec<String>,
+    protocol_version: Option<u32>,
+}
+
+/// Successful worker registration: the negotiated protocol version.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct WorkerRegistration {
+    pub protocol_version: u32,
+    pub worker_id: WorkerId,
+    pub capabilities: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

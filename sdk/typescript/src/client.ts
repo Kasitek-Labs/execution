@@ -3,12 +3,17 @@ import type {
   Execution,
   JsonValue,
   Lease,
+  ProtocolInfo,
   StepRecord,
   SubmitExecution,
   SuspendOutcome,
   WaitKind,
   WaitResolution,
+  WorkerRegistration,
 } from "./types.js";
+
+/** Protocol version this SDK negotiates with the server. */
+export const PROTOCOL_VERSION = 1;
 
 export interface EngineClientOptions {
   baseUrl: string;
@@ -51,6 +56,23 @@ export class EngineClient {
       workerSecret: secret,
       fetchImpl: this.fetchImpl,
     });
+  }
+
+  /** Fetch the server's protocol advertisement (`GET /v1/protocol`). */
+  async protocol(): Promise<ProtocolInfo> {
+    return this.getJson<ProtocolInfo>("/v1/protocol");
+  }
+
+  /** Register a worker, negotiating the protocol version first. */
+  async registerWorker(
+    workerId: string,
+    capabilities: string[] = [],
+  ): Promise<WorkerRegistration> {
+    return this.postWorker<WorkerRegistration>(
+      "/v1/worker/register",
+      { worker_id: workerId, capabilities, protocol_version: PROTOCOL_VERSION },
+      workerId,
+    );
   }
 
   async submit(command: SubmitExecution): Promise<Execution> {
