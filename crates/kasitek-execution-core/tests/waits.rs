@@ -1,4 +1,4 @@
-use kasitek_execution_contracts::{ExecutionStatus, WaitKind, WaitResolution};
+use kasitek_execution_contracts::{ExecutionStatus, Timestamp, WaitKind, WaitResolution};
 use kasitek_execution_core::Sim;
 use serde_json::json;
 
@@ -14,6 +14,7 @@ async fn denied_approval_is_journaled_and_does_not_complete_the_run() {
             WaitKind::Approval {
                 request: json!({ "tool": "charge" }),
                 reminder_at: None,
+                escalate_at: None,
                 escalation_target: None,
             },
         )
@@ -121,6 +122,7 @@ async fn approval_reminder_fires_once_and_keeps_waiting() {
             WaitKind::Approval {
                 request: json!({ "tool": "charge" }),
                 reminder_at: Some(reminder_at),
+                escalate_at: None,
                 escalation_target: Some("ops".to_owned()),
             },
         )
@@ -157,4 +159,79 @@ async fn approval_reminder_fires_once_and_keeps_waiting() {
     .await;
     let lease = sim.lease().await;
     sim.complete(&lease, json!({})).await;
+}
+
+#[tokio::test]
+async fn approval_escalation_fires_once_after_reminder_and_keeps_waiting() {
+    let mut sim = Sim::new();
+    let execution = sim.submit("exec-escalate", "agent", json!({})).await;
+    let lease = sim.lease().await;
+    let reminder_at = sim.now() + 1_000;
+    let escalate_at = reminder_at + 5_000;
+    let outcome = sim
+        .suspend(
+            &lease,
+            "approval-esc",
+            WaitKind::Approval {
+                request: json!({ "tool": "charge" }),
+                reminder_at: Some(reminder_at),
+                escalate_at: Some(escalate_at),
+                escalation_target: Some("ops-lead".to_owned()),
+            },
+        )
+        .await;
+    match outcome {
+        kasitek_execution_contracts::SuspendOutcome::Waiting(_) => {}
+        other => panic!("expected waiting, got {other:?}"),
+    }
+
+    // Before either deadline: nothing fires.
+    sim.clock
+        .set(Timestamp::from_millis(reminder_at.as_millis() - 1));
+    let early = sim.tick().await;
+    assert!(!early.iter().any(|e| matches!(
+        e,
+        kasitek_execution_contracts::ExecutionEvent::WaitReminder { .. }
+            | kasitek_execution_contracts::ExecutionEvent::WaitEscalated { .. }
+    )));
+
+    // Reminder fires once.
+    sim.clock.set(reminder_at);
+    let first = sim.tick().await;
+    assert_eq!(
+        first
+            .iter()
+            .filter(|e| matches!(
+                e,
+                kasitek_execution_contracts::ExecutionEvent::WaitReminder { .. }
+            ))
+            .count(),
+        1
+    );
+
+    // Escalation fires once at escalate_at, carrying the target.
+    sim.clock.set(escalate_at);
+    let second = sim.tick().await;
+    assert_eq!(
+        second
+            .iter()
+            .filter(|e| matches!(
+                e,
+                kasitek_execution_contracts::ExecutionEvent::WaitEscalated { .. }
+            ))
+            .count(),
+        1,
+        "expected exactly one WaitEscalated, got {second:?}"
+    );
+    let third = sim.tick().await;
+    assert!(!third.iter().any(|e| matches!(
+        e,
+        kasitek_execution_contracts::ExecutionEvent::WaitEscalated { .. }
+    )));
+
+    // Still waiting: escalation never auto-decides.
+    assert_eq!(
+        sim.get(&execution.id).await.status,
+        ExecutionStatus::Waiting
+    );
 }

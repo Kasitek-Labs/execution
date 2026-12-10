@@ -61,6 +61,24 @@ the body; the HMAC binds identity, path, and time.
 - Back up and restore with the database operator's tooling; see
   [backup and restore](backup-restore.md).
 
+## Approval waits and escalation
+
+Approval waits are two-stage and never auto-decide:
+
+1. **`reminder_at`** — at this time the engine emits `WaitReminder` once,
+   nudging the original approver. The wait stays pending.
+2. **`escalate_at`** — at this time the engine emits `WaitEscalated` once,
+   carrying `escalation_target` (a role/group string such as `ops-lead`).
+   The host/server is responsible for notifying that target; whether a
+   second approver is required is host policy (see the runtime's approval
+   policy), not an engine decision.
+
+Both stages fire exactly once per wait (persisted flags), only while the
+execution is still `Waiting`, and resolving the wait before a deadline
+suppresses the later stages. Deadlines are evaluated when the engine ticks
+(`tick()` / lease expiry path); operators driving long-lived waits should
+tick regularly or rely on request-driven ticks.
+
 ## Known gaps
 
 - mTLS client certificates are terminated at the proxy; the Rust server enables

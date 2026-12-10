@@ -60,6 +60,14 @@ pub enum ExecutionEvent {
         escalation_target: Option<String>,
         at: Timestamp,
     },
+    /// An overdue approval wait passed its escalation deadline. Emitted
+    /// exactly once per wait; the wait remains pending until resolved.
+    WaitEscalated {
+        execution_id: ExecutionId,
+        wait_id: WaitId,
+        escalation_target: Option<String>,
+        at: Timestamp,
+    },
     SignalQueued {
         execution_id: ExecutionId,
         name: String,

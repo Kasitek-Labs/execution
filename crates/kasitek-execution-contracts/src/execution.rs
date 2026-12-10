@@ -310,8 +310,15 @@ pub enum StepCommitOutcome {
 pub enum WaitKind {
     Approval {
         request: JsonValue,
+        /// When to nudge the original approver (`WaitReminder` event).
         #[serde(default)]
         reminder_at: Option<Timestamp>,
+        /// When to escalate beyond the original approver
+        /// (`WaitEscalated` event). Escalation never auto-decides the wait;
+        /// it only notifies `escalation_target` (role/group) that the
+        /// approval is overdue. The wait stays pending until resolved.
+        #[serde(default)]
+        escalate_at: Option<Timestamp>,
         #[serde(default)]
         escalation_target: Option<String>,
     },
@@ -349,6 +356,8 @@ pub struct Wait {
     pub created_at: Timestamp,
     #[serde(default)]
     pub reminder_sent: bool,
+    #[serde(default)]
+    pub escalated: bool,
 }
 
 /// Resolution delivered to a wait.
@@ -716,6 +725,7 @@ impl Execution {
             fencing_token: attempt.fencing_token,
             created_at: now,
             reminder_sent: false,
+            escalated: false,
         };
         self.status = ExecutionStatus::Waiting;
         self.updated_at = now;
@@ -993,6 +1003,24 @@ impl Execution {
                     if *reminder_at <= now && !wait.reminder_sent {
                         wait.reminder_sent = true;
                         events.push(ExecutionEvent::WaitReminder {
+                            execution_id: self.id.clone(),
+                            wait_id: wait.id.clone(),
+                            escalation_target: escalation_target.clone(),
+                            at: now,
+                        });
+                        self.updated_at = now;
+                    }
+                }
+                if let WaitKind::Approval {
+                    escalate_at: Some(escalate_at),
+                    escalation_target,
+                    ..
+                } = &wait.kind
+                {
+                    if *escalate_at <= now && !wait.escalated {
+                        wait.escalated = true;
+                        wait.reminder_sent = true;
+                        events.push(ExecutionEvent::WaitEscalated {
                             execution_id: self.id.clone(),
                             wait_id: wait.id.clone(),
                             escalation_target: escalation_target.clone(),

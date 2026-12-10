@@ -85,6 +85,7 @@ export type WaitKind =
       kind: "approval";
       request: JsonValue;
       reminder_at?: number | null;
+      escalate_at?: number | null;
       escalation_target?: string | null;
     }
   | { kind: "timer"; deadline: number }
