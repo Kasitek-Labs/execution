@@ -79,6 +79,25 @@ suppresses the later stages. Deadlines are evaluated when the engine ticks
 (`tick()` / lease expiry path); operators driving long-lived waits should
 tick regularly or rely on request-driven ticks.
 
+## Effect reconciliation
+
+A worker can crash *after* an external effect (charge, email, refund) is
+applied but *before* the step commit lands. On resume the journal has no
+record of the step, so the effect would run again unless the host
+reconciles first. The engine cannot make a non-idempotent provider safe by
+itself; hosts choose one of these policies per effect:
+
+| Provider type | Policy |
+|---|---|
+| Accepts an idempotency key | Pass `effectIdempotencyKey(executionId, opId)` (TS) / `effect_idempotency_key(...)` (Rust) — stable across resumes because op ids are deterministic. Re-execution presents the same key and the provider dedupes. |
+| Queryable by key/reference | Before re-executing, query the provider with the same key. If it applied, `commitStep` with the provider's result instead of executing again. |
+| Neither | **Checkpoint intent first**: commit a step (kind `effect_intent`) describing the intended effect *before* calling the provider, then commit the result step. On resume, an intent with no result step means "outcome unknown" — surface it for an operator decision; do not auto-retry. |
+
+The durable adapter already handles the safe case (step committed → replayed
+from journal without re-executing). The remaining window is exactly
+effect-applied-but-not-committed, which only the host/provider can close
+with the policies above.
+
 ## Known gaps
 
 - mTLS client certificates are terminated at the proxy; the Rust server enables

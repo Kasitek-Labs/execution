@@ -4,6 +4,7 @@ export {
   DurableExecutionAdapter,
   SyntheticCrashError,
 } from "./adapter.js";
+export { effectIdempotencyKey } from "./adapter.js";
 export type { DurableExecutionAdapterOptions } from "./adapter.js";
 export type {
   ApprovalDecision,

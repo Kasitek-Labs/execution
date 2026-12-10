@@ -28,6 +28,21 @@ export interface DurableExecutionAdapterOptions {
 }
 
 /**
+ * Stable idempotency key for an external effect executed inside a step.
+ *
+ * Derived only from the execution id and the deterministic step op id, so
+ * it is identical on every resume/retry of the same step. Pass it to
+ * providers that accept idempotency keys: if a worker crashes after the
+ * provider applied the effect but before the step commit landed, the
+ * re-execution presents the same key and the provider can dedupe instead
+ * of applying the effect twice. See docs/operations/security.md
+ * ("Effect reconciliation").
+ */
+export function effectIdempotencyKey(executionId: string, opId: string): string {
+  return `${executionId}:${opId}`;
+}
+
+/**
  * Execution adapter that makes a runtime run durable through the engine's step
  * journal. Replayed steps are returned from the journal without invoking the
  * wrapped model/tool function.

@@ -14,6 +14,20 @@ use sha2::Sha256;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
+/// Stable idempotency key for an external effect executed inside a step.
+///
+/// Derived only from the execution id and the deterministic step op id, so
+/// it is identical on every resume/retry of the same step. Pass it to
+/// providers that accept idempotency keys: if a worker crashes after the
+/// provider applied the effect but before the step commit landed, the
+/// re-execution presents the same key and the provider can dedupe instead
+/// of applying the effect twice. See the engine's effect-reconciliation
+/// policy in docs/operations/security.md.
+#[must_use]
+pub fn effect_idempotency_key(execution_id: &ExecutionId, op_id: &StepKey) -> String {
+    format!("{execution_id}:{op_id}")
+}
+
 /// Client error.
 #[derive(Debug, Error)]
 pub enum ClientError {
@@ -618,4 +632,27 @@ struct UsageBody<'a> {
 #[derive(Debug, Serialize)]
 struct PurgeBody {
     before: u64,
+}
+
+#[cfg(test)]
+mod effect_key_tests {
+    use super::*;
+
+    #[test]
+    fn effect_key_is_stable_and_step_scoped() {
+        let execution = ExecutionId::from("exec-1");
+        let op = StepKey::from("tool:charge");
+        assert_eq!(
+            effect_idempotency_key(&execution, &op),
+            "exec-1:tool:charge"
+        );
+        assert_eq!(
+            effect_idempotency_key(&execution, &op),
+            effect_idempotency_key(&execution, &op)
+        );
+        assert_ne!(
+            effect_idempotency_key(&execution, &op),
+            effect_idempotency_key(&execution, &StepKey::from("tool:refund"))
+        );
+    }
 }
