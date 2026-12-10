@@ -236,7 +236,7 @@ impl Store for PgStore {
                 .await
                 .map_err(sql_error)?;
         let mut execution = state_json
-            .map(|json| serde_json::from_str(&json).map_err(json_error))
+            .map(|json| parse_execution(&json))
             .transpose()?
             .ok_or_else(|| EngineError::NotFound(id.to_string()))?;
         let (result, events) = update(&mut execution)?;
@@ -261,7 +261,7 @@ impl Store for PgStore {
                 .await
                 .map_err(sql_error)?;
         rows.into_iter()
-            .map(|json| serde_json::from_str(&json).map_err(json_error))
+            .map(|json| parse_execution(&json))
             .collect()
     }
 
@@ -294,7 +294,7 @@ impl Store for PgStore {
             let Some(json) = state_json else {
                 continue;
             };
-            let mut execution: Execution = serde_json::from_str(&json).map_err(json_error)?;
+            let mut execution = parse_execution(&json)?;
             match execution.lease(worker.clone(), now, lease_ms) {
                 Ok(lease) => {
                     let event = ExecutionEvent::Leased {
@@ -353,6 +353,14 @@ impl Store for PgStore {
     }
 }
 
+/// Deserialize persisted execution state and migrate it to the current
+/// schema version (pre-versioning records deserialize as version 0).
+fn parse_execution(json: &str) -> Result<Execution, EngineError> {
+    let mut execution: Execution = serde_json::from_str(json).map_err(json_error)?;
+    execution.normalize_schema()?;
+    Ok(execution)
+}
+
 async fn load_execution(pool: &PgPool, id: &ExecutionId) -> Result<Option<Execution>, EngineError> {
     let state_json: Option<String> =
         sqlx::query_scalar("SELECT state_json FROM executions WHERE id = $1")
@@ -360,9 +368,7 @@ async fn load_execution(pool: &PgPool, id: &ExecutionId) -> Result<Option<Execut
             .fetch_optional(pool)
             .await
             .map_err(sql_error)?;
-    state_json
-        .map(|json| serde_json::from_str(&json).map_err(json_error))
-        .transpose()
+    state_json.map(|json| parse_execution(&json)).transpose()
 }
 
 async fn save_execution(

@@ -1272,6 +1272,10 @@ impl From<EngineError> for ApiError {
             EngineError::Terminal => (StatusCode::CONFLICT, "TERMINAL"),
             EngineError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
             EngineError::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "STORE"),
+            EngineError::UnsupportedSchemaVersion(_) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "UNSUPPORTED_SCHEMA_VERSION",
+            ),
         };
         Self {
             status,

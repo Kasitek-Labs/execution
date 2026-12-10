@@ -415,9 +415,20 @@ pub struct SubmitExecution {
     pub budget: Budget,
 }
 
+/// Current persisted `Execution` schema version.
+///
+/// Versioning policy: persisted state carries `schema_version`. Records
+/// written before versioning existed deserialize as version 0 and are
+/// migrated to the current version on load (`normalize_schema`). Newer
+/// versions than this build understands are rejected rather than guessed at.
+pub const EXECUTION_SCHEMA_VERSION: u32 = 1;
+
 /// A durable execution and its journal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Execution {
+    /// Persisted schema version. Absent in pre-versioning records (= 0).
+    #[serde(default)]
+    pub schema_version: u32,
     pub id: ExecutionId,
     pub workload: WorkloadRef,
     pub input: JsonValue,
@@ -470,6 +481,7 @@ impl Execution {
             }
         }
         Ok(Self {
+            schema_version: EXECUTION_SCHEMA_VERSION,
             id: command.execution_id,
             workload: command.workload,
             input: command.input,
@@ -501,6 +513,23 @@ impl Execution {
             reserved_cost_micros: 0,
             state: BTreeMap::new(),
         })
+    }
+
+    /// Migrate persisted state to the current schema version.
+    ///
+    /// Version 0 is the pre-versioning format: every field it carried is
+    /// still valid, and fields added since deserialize via `#[serde(default)]`,
+    /// so migration is a version bump. Future versions will fill defaults
+    /// here step by step (0 -> 1 -> 2 ...).
+    pub fn normalize_schema(&mut self) -> Result<(), EngineError> {
+        match self.schema_version {
+            0 => {
+                self.schema_version = EXECUTION_SCHEMA_VERSION;
+                Ok(())
+            }
+            version if version <= EXECUTION_SCHEMA_VERSION => Ok(()),
+            version => Err(EngineError::UnsupportedSchemaVersion(version)),
+        }
     }
 
     /// Transition `accepted` to `ready`.
