@@ -241,6 +241,28 @@ impl Store for SqliteStore {
         Ok(None)
     }
 
+    async fn delete(&self, id: &ExecutionId) -> Result<(), EngineError> {
+        let mut connection = self.connection.lock().map_err(lock_error)?;
+        let tx = connection.transaction().map_err(store_error)?;
+        for table in [
+            "steps",
+            "attempts",
+            "waits",
+            "signals",
+            "events",
+            "idempotency_keys",
+        ] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE execution_id = ?1"),
+                params![id.as_str()],
+            )
+            .map_err(store_error)?;
+        }
+        tx.execute("DELETE FROM executions WHERE id = ?1", params![id.as_str()])
+            .map_err(store_error)?;
+        tx.commit().map_err(store_error)
+    }
+
     async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
         let connection = self.connection.lock().map_err(lock_error)?;
         let contract_json = serde_json::to_string(&contract).map_err(json_error)?;

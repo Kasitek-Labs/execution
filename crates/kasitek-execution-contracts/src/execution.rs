@@ -879,6 +879,27 @@ impl Execution {
         Ok(())
     }
 
+    /// Operator-initiated retry of a terminally failed execution.
+    ///
+    /// Committed steps stay journaled, so a resumed worker replays them
+    /// instead of re-executing. Clears the failure outcome for a fresh lease.
+    pub fn retry(&mut self, now: Timestamp) -> Result<(), EngineError> {
+        if self.status != ExecutionStatus::Failed {
+            return Err(EngineError::InvalidTransition(format!(
+                "cannot retry execution in {} status (only failed executions can be retried)",
+                self.status
+            )));
+        }
+        self.status = ExecutionStatus::Ready;
+        self.paused = false;
+        self.result = None;
+        self.last_error = None;
+        self.current_attempt = None;
+        self.next_attempt_at = Some(now);
+        self.updated_at = now;
+        Ok(())
+    }
+
     /// Advance timers, retries, and expired leases. Returns derived events.
     pub fn tick(&mut self, now: Timestamp) -> Result<Vec<ExecutionEvent>, EngineError> {
         let mut events = Vec::new();

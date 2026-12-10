@@ -328,6 +328,31 @@ impl Store for PgStore {
         Ok(None)
     }
 
+    async fn delete(&self, id: &ExecutionId) -> Result<(), EngineError> {
+        let mut tx = self.pool.begin().await.map_err(sql_error)?;
+        for table in [
+            "steps",
+            "attempts",
+            "waits",
+            "signals",
+            "events",
+            "idempotency_keys",
+        ] {
+            let sql = format!("DELETE FROM {table} WHERE execution_id = $1");
+            sqlx::query(&sql)
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+        }
+        sqlx::query("DELETE FROM executions WHERE id = $1")
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(sql_error)?;
+        tx.commit().await.map_err(sql_error)
+    }
+
     async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
         let contract_json = serde_json::to_string(&contract).map_err(json_error)?;
         sqlx::query(

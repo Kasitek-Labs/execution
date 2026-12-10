@@ -126,6 +126,13 @@ impl Store for ServerStore {
         }
     }
 
+    async fn delete(&self, id: &ExecutionId) -> Result<(), EngineError> {
+        match self {
+            Self::Sqlite(store) => store.delete(id).await,
+            Self::Postgres(store) => store.delete(id).await,
+        }
+    }
+
     async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
         match self {
             Self::Sqlite(store) => store.put_contract(contract).await,
@@ -235,11 +242,15 @@ pub fn app(state: AppState) -> Router {
         .route("/ui/app.js", get(ui_app))
         .route("/ui/styles.css", get(ui_css))
         .route("/v1/executions", post(submit).get(list_executions))
-        .route("/v1/executions/:id", get(get_execution))
+        .route(
+            "/v1/executions/:id",
+            get(get_execution).delete(purge_execution),
+        )
         .route("/v1/executions/:id/steps/:key", get(get_step))
         .route("/v1/executions/:id/cancel", post(cancel))
         .route("/v1/executions/:id/pause", post(pause))
         .route("/v1/executions/:id/resume", post(resume))
+        .route("/v1/executions/:id/retry", post(retry_execution))
         .route("/v1/executions/:id/signals", post(signal))
         .route("/v1/executions/:id/events", get(events))
         .route(
@@ -522,6 +533,30 @@ async fn resume(
         &state,
         engine.resume(&ExecutionId::from(id.as_str())).await?,
     )?))
+}
+
+async fn retry_execution(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = &state.engine;
+    Ok(Json(reveal_execution(
+        &state,
+        engine.retry(&ExecutionId::from(id.as_str())).await?,
+    )?))
+}
+
+async fn purge_execution(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = &state.engine;
+    engine.purge(&ExecutionId::from(id.as_str())).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn signal(

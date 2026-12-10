@@ -352,6 +352,28 @@ function renderDetail() {
           const reason = prompt("Cancellation reason", "operator request");
           return reason ? { reason } : null;
         }, "danger"),
+        detail.status === "failed"
+          ? actionButton(detail, "retry", "Retry", () => ({}))
+          : null,
+        ["completed", "failed", "cancelled"].includes(detail.status)
+          ? el("button", {
+              class: "button ghost danger",
+              text: "Purge",
+              disabled: !state.controls,
+              onclick: async () => {
+                if (!state.controls) return;
+                if (!confirm(`Permanently purge ${detail.id} and its journal?`)) return;
+                try {
+                  await api(`/v1/executions/${encodeURIComponent(detail.id)}`, {
+                    method: "DELETE",
+                  });
+                  location.reload();
+                } catch (error) {
+                  alert(String(error));
+                }
+              },
+            })
+          : null,
       ),
     ),
   ];

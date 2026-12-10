@@ -129,6 +129,29 @@ impl Client {
             .await
     }
 
+    /// Operator retry of a terminally failed execution (committed steps replay).
+    pub async fn retry(&self, id: &ExecutionId) -> Result<Execution, ClientError> {
+        self.post(&format!("/v1/executions/{id}/retry"), &EmptyBody {})
+            .await
+    }
+
+    /// Permanently purge a terminal execution and its journal.
+    pub async fn purge_execution(&self, id: &ExecutionId) -> Result<(), ClientError> {
+        let response = self
+            .request(Method::DELETE, &format!("/v1/executions/{id}"))
+            .send()
+            .await?;
+        let status = response.status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(ClientError::Api {
+                status: status.as_u16(),
+                body: response.text().await?,
+            })
+        }
+    }
+
     pub async fn signal(
         &self,
         id: &ExecutionId,

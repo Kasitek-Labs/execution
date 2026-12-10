@@ -555,6 +555,46 @@ impl<S: Store> Engine<S> {
         self.get(id).await
     }
 
+    /// Operator-initiated retry of a terminally failed execution.
+    /// Committed steps remain journaled: the next lease replays them.
+    pub async fn retry(&self, id: &ExecutionId) -> Result<Execution, EngineError> {
+        let now = self.clock.now();
+        let (_, events) = self
+            .store
+            .update(id, |execution| {
+                let error = execution.last_error.clone().unwrap_or_else(|| {
+                    ExecutionError::terminal("RETRIED", "operator-initiated retry")
+                });
+                execution.retry(now)?;
+                Ok((
+                    (),
+                    vec![ExecutionEvent::RetryScheduled {
+                        execution_id: id.clone(),
+                        attempt_number: execution.attempt_number + 1,
+                        next_attempt_at: now,
+                        error,
+                        at: now,
+                    }],
+                ))
+            })
+            .await?;
+        self.push_events(events);
+        self.get(id).await
+    }
+
+    /// Permanently remove a terminal execution and its journal.
+    /// Non-terminal executions must be cancelled/completed first.
+    pub async fn purge(&self, id: &ExecutionId) -> Result<(), EngineError> {
+        let execution = self.get(id).await?;
+        if !execution.is_terminal() {
+            return Err(EngineError::InvalidTransition(format!(
+                "cannot purge execution in {} status (terminal only)",
+                execution.status
+            )));
+        }
+        self.store.delete(id).await
+    }
+
     /// Register a workload version's step contract.
     pub async fn register_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
         self.store.put_contract(contract).await
