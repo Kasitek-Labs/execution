@@ -17,9 +17,10 @@ use axum::{Json, Router};
 use futures_util::stream;
 use hmac::{Hmac, Mac};
 use kasitek_execution_contracts::{
-    Budget, DeployImpact, EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId,
-    JsonValue, Lease, StepContract, StepInput, StepKey, StepKind, SubmitExecution, SuspendOutcome,
-    WaitId, WaitKind, WaitResolution, WorkerId, WorkloadContract,
+    negotiate_protocol, Budget, DeployImpact, EngineError, Execution, ExecutionError,
+    ExecutionEvent, ExecutionId, JsonValue, Lease, ProtocolInfo, StepContract, StepInput, StepKey,
+    StepKind, SubmitExecution, SuspendOutcome, WaitId, WaitKind, WaitResolution, WorkerId,
+    WorkloadContract,
 };
 use kasitek_execution_core::{Engine, Store};
 use kasitek_execution_store_postgres::PgStore;
@@ -226,6 +227,7 @@ pub fn app(state: AppState) -> Router {
     let metrics_state = state.clone();
     Router::new()
         .route("/health", get(health))
+        .route("/v1/protocol", get(protocol_info))
         .route("/ready", get(ready))
         .route("/metrics", get(metrics))
         .route("/openapi.json", get(openapi))
@@ -331,6 +333,12 @@ pub async fn shutdown_signal() {
 
 async fn health() -> StatusCode {
     StatusCode::OK
+}
+
+/// Protocol advertisement for worker/client negotiation. Unauthenticated,
+/// like `/health`, so clients can probe before they have credentials wired.
+async fn protocol_info() -> Json<ProtocolInfo> {
+    Json(ProtocolInfo::current())
 }
 
 async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
@@ -924,8 +932,9 @@ async fn worker_register(
 ) -> Result<Json<RegisterResponse>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/register")?;
+    let negotiated = negotiate_protocol(request.protocol_version)?;
     Ok(Json(RegisterResponse {
-        protocol_version: 1,
+        protocol_version: negotiated,
         worker_id: request.worker_id,
         capabilities: request.capabilities,
     }))
@@ -1272,6 +1281,7 @@ impl From<EngineError> for ApiError {
             EngineError::Terminal => (StatusCode::CONFLICT, "TERMINAL"),
             EngineError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
             EngineError::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "STORE"),
+            EngineError::ProtocolMismatch(_) => (StatusCode::UPGRADE_REQUIRED, "PROTOCOL_MISMATCH"),
         };
         Self {
             status,
@@ -1349,6 +1359,9 @@ struct RegisterRequest {
     worker_id: WorkerId,
     #[serde(default)]
     capabilities: Vec<String>,
+    /// Optional: protocol version the worker wants to negotiate.
+    #[serde(default)]
+    protocol_version: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]

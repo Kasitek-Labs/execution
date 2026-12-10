@@ -6,6 +6,18 @@ export type JsonValue =
   | JsonValue[]
   | { [key: string]: JsonValue };
 
+export interface ProtocolInfo {
+  supported_versions: number[];
+  preferred_version: number;
+  minimum_supported_version: number;
+}
+
+export interface WorkerRegistration {
+  protocol_version: number;
+  worker_id: string;
+  capabilities: string[];
+}
+
 export interface Lease {
   execution_id: string;
   attempt_id: string;
