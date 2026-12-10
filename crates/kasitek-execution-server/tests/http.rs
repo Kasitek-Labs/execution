@@ -153,6 +153,7 @@ async fn http_approval_wait_round_trip() {
             &WaitKind::Approval {
                 request: json!({ "tool": "charge" }),
                 reminder_at: None,
+                escalate_at: None,
                 escalation_target: None,
             },
         )
