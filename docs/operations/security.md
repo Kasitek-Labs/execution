@@ -37,6 +37,26 @@ the body; the HMAC binds identity, path, and time.
   idempotency comparison.
 - Keep large artifacts in private object storage and pass references.
 
+### Key rotation
+
+Set `ENGINE_TENANT_KEYS=k1:<hex>,k2:<hex>` and
+`ENGINE_TENANT_ACTIVE_KEY_ID` to encrypt with a keyring. New envelopes are
+v2 and carry their `kid`; legacy v1 envelopes decrypt with the `legacy`
+key (a single `ENGINE_TENANT_KEY` is migrated to that kid automatically).
+
+Rotation procedure:
+
+1. Deploy with both keys in the ring, old key active — reads keep working,
+   writes still use the old key.
+2. Switch `ENGINE_TENANT_ACTIVE_KEY_ID` to the new kid and redeploy —
+   new writes use the new key; old payloads still decrypt.
+3. After confirming no legacy envelopes remain in flight (all retained
+   executions written after the switch), remove the old key from the ring.
+
+Do not roll back to a pre-keyring binary after v2 envelopes exist: it cannot
+read them. Cloud KMS integration is a future loader for the same keyring
+spec (keys are resolved at startup today).
+
 ## Abuse limits
 
 - HTTP request bodies are capped at 1 MiB.
@@ -102,5 +122,5 @@ with the policies above.
 
 - mTLS client certificates are terminated at the proxy; the Rust server enables
   TLS but not client-CA verification.
-- Per-tenant key rotation and multi-tenant keyrings are not implemented.
+- Cloud KMS-backed key loading is not implemented; keys come from env config (see Payload protection).
 - Redaction is best-effort; the runtime must not emit secrets.

@@ -163,6 +163,11 @@ pub struct ServerConfig {
     pub worker_secret: Option<String>,
     /// Optional 32-byte AES-256-GCM key, hex encoded.
     pub tenant_key: Option<String>,
+    /// Optional keyring spec `kid:hex,kid:hex` for payload encryption.
+    /// Takes precedence over `tenant_key` when set.
+    pub tenant_keys: Option<String>,
+    /// Active key id within `tenant_keys` used for new encryptions.
+    pub tenant_active_key_id: Option<String>,
     /// Extra redaction regexes applied to ingress payloads.
     pub redact_patterns: Vec<String>,
     /// Process-wide authorized requests per minute. `0` disables the limit.
@@ -176,6 +181,8 @@ impl Default for ServerConfig {
             tenant_id: "default".to_owned(),
             worker_secret: None,
             tenant_key: None,
+            tenant_keys: None,
+            tenant_active_key_id: None,
             redact_patterns: Vec::new(),
             rate_limit_per_minute: 600,
         }
@@ -217,7 +224,14 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(engine: Engine<ServerStore>, config: ServerConfig) -> Result<Self, EngineError> {
-        let payload = PayloadCodec::new(config.tenant_key.as_deref(), &config.redact_patterns)?;
+        let payload = match config.tenant_keys.as_deref() {
+            Some(spec) if !spec.trim().is_empty() => PayloadCodec::with_keyring(
+                spec,
+                config.tenant_active_key_id.as_deref(),
+                &config.redact_patterns,
+            )?,
+            _ => PayloadCodec::new(config.tenant_key.as_deref(), &config.redact_patterns)?,
+        };
         Ok(Self {
             engine: Arc::new(engine),
             config,
