@@ -34,7 +34,6 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
 use tower::limit::ConcurrencyLimitLayer;
 
 /// Store selected by the server binary.
@@ -69,7 +68,7 @@ impl ServerStore {
 #[async_trait::async_trait]
 impl Store for ServerStore {
     async fn insert(
-        &mut self,
+        &self,
         execution: Execution,
         events: Vec<ExecutionEvent>,
     ) -> Result<(), EngineError> {
@@ -87,7 +86,7 @@ impl Store for ServerStore {
     }
 
     async fn update<F, T>(
-        &mut self,
+        &self,
         id: &ExecutionId,
         update: F,
     ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
@@ -116,7 +115,7 @@ impl Store for ServerStore {
     }
 
     async fn claim_next(
-        &mut self,
+        &self,
         worker: &WorkerId,
         now: kasitek_execution_contracts::Timestamp,
         lease_ms: u64,
@@ -127,7 +126,7 @@ impl Store for ServerStore {
         }
     }
 
-    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
+    async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
         match self {
             Self::Sqlite(store) => store.put_contract(contract).await,
             Self::Postgres(store) => store.put_contract(contract).await,
@@ -202,7 +201,7 @@ impl Default for RateWindow {
 /// Shared server state.
 #[derive(Clone)]
 pub struct AppState {
-    pub engine: Arc<Mutex<Engine<ServerStore>>>,
+    pub engine: Arc<Engine<ServerStore>>,
     pub config: ServerConfig,
     pub metrics: Arc<Metrics>,
     pub payload: Arc<PayloadCodec>,
@@ -213,7 +212,7 @@ impl AppState {
     pub fn new(engine: Engine<ServerStore>, config: ServerConfig) -> Result<Self, EngineError> {
         let payload = PayloadCodec::new(config.tenant_key.as_deref(), &config.redact_patterns)?;
         Ok(Self {
-            engine: Arc::new(Mutex::new(engine)),
+            engine: Arc::new(engine),
             config,
             metrics: Arc::new(Metrics::default()),
             payload: Arc::new(payload),
@@ -364,7 +363,7 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 async fn ready(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     engine
         .list()
         .await
@@ -438,7 +437,7 @@ async fn submit(
     let mut command = command;
     command.input = state.payload.redact(command.input);
     state.metrics.executions.fetch_add(1, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.submit(command).await?,
@@ -450,7 +449,7 @@ async fn list_executions(
     headers: HeaderMap,
 ) -> Result<Json<Vec<Execution>>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_executions(&state, engine.list().await?)?))
 }
 
@@ -460,7 +459,7 @@ async fn get_execution(
     Path(id): Path<String>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.get(&ExecutionId::from(id.as_str())).await?,
@@ -473,7 +472,7 @@ async fn get_step(
     Path((id, key)): Path<(String, String)>,
 ) -> Result<Json<Option<kasitek_execution_contracts::StepRecord>>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     let mut step = engine
         .get_step(&ExecutionId::from(id.as_str()), &StepKey::from(key))
         .await?;
@@ -491,7 +490,7 @@ async fn cancel(
     Json(request): Json<CancelRequest>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine
             .cancel(&ExecutionId::from(id.as_str()), request.reason)
@@ -505,7 +504,7 @@ async fn pause(
     Path(id): Path<String>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.pause(&ExecutionId::from(id.as_str())).await?,
@@ -518,7 +517,7 @@ async fn resume(
     Path(id): Path<String>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.resume(&ExecutionId::from(id.as_str())).await?,
@@ -532,7 +531,7 @@ async fn signal(
     Json(request): Json<SignalRequest>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine
             .signal(
@@ -552,7 +551,7 @@ async fn events(
 ) -> Result<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>, ApiError> {
     authorize(&state, &headers)?;
     let events = {
-        let engine = state.engine.lock().await;
+        let engine = &state.engine;
         engine
             .store()
             .events(&ExecutionId::from(id.as_str()))
@@ -582,7 +581,7 @@ async fn resolve_wait(
     Json(resolution): Json<WaitResolution>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine
             .resolve_wait(
@@ -601,7 +600,7 @@ async fn reassign_version(
     Json(request): Json<ReassignRequest>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine
@@ -625,7 +624,7 @@ async fn register_contract(
         dynamic_keys: request.dynamic_keys,
         allowed_kinds: request.allowed_kinds,
     };
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     engine.register_contract(contract.clone()).await?;
     Ok(Json(contract))
 }
@@ -636,7 +635,7 @@ async fn get_contract(
     Path((name, version)): Path<(String, String)>,
 ) -> Result<Json<Option<WorkloadContract>>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(engine.get_contract(&name, &version).await?))
 }
 
@@ -647,7 +646,7 @@ async fn impact(
     Query(query): Query<ImpactQuery>,
 ) -> Result<Json<DeployImpact>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine.deploy_impact(&name, &query.from, &query.to).await?,
     ))
@@ -663,7 +662,7 @@ async fn submit_child(
     let mut command = command;
     command.input = state.payload.redact(command.input);
     state.metrics.executions.fetch_add(1, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine
@@ -682,7 +681,7 @@ async fn submit_child_reserved(
     let mut command = request.command;
     command.input = state.payload.redact(command.input);
     state.metrics.executions.fetch_add(1, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine
@@ -697,7 +696,7 @@ async fn children(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<Execution>>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_executions(
         &state,
         engine.children(&ExecutionId::from(id.as_str())).await?,
@@ -711,7 +710,7 @@ async fn set_budget(
     Json(budget): Json<Budget>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine
@@ -726,7 +725,7 @@ async fn get_state(
     Path(id): Path<String>,
 ) -> Result<Json<std::collections::BTreeMap<String, JsonValue>>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     let mut state_map = engine.state(&ExecutionId::from(id.as_str())).await?;
     for value in state_map.values_mut() {
         *value = state.payload.reveal(value.clone())?;
@@ -741,7 +740,7 @@ async fn worker_set_state(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/state")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let value = state.payload.protect(request.value)?;
     Ok(Json(reveal_execution(
         &state,
@@ -756,7 +755,7 @@ async fn worker_delete_state(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/state/delete")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.delete_state(&request.lease, &request.key).await?,
@@ -770,7 +769,7 @@ async fn worker_charge(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/usage")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine
@@ -786,7 +785,7 @@ async fn worker_lease(
 ) -> Result<Json<Option<Lease>>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/lease")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let lease = engine.lease(request.worker_id, request.lease_ms).await?;
     if lease.is_some() {
         state.metrics.leases.fetch_add(1, Ordering::Relaxed);
@@ -801,7 +800,7 @@ async fn worker_heartbeat(
 ) -> Result<Json<Lease>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/heartbeat")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine.heartbeat(&request.lease, request.lease_ms).await?,
     ))
@@ -817,7 +816,7 @@ async fn worker_run_session_lease(
     let deadline = Instant::now() + Duration::from_millis(request.wait_ms.min(30_000));
     loop {
         let lease = {
-            let mut engine = state.engine.lock().await;
+            let engine = &state.engine;
             engine
                 .lease(request.worker_id.clone(), request.lease_ms)
                 .await?
@@ -857,7 +856,7 @@ async fn worker_run_session_heartbeat(
         "POST",
         &format!("/v1/worker/run-sessions/{id}/heartbeat"),
     )?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine.heartbeat(&request.lease, request.lease_ms).await?,
     ))
@@ -878,7 +877,7 @@ async fn worker_run_session_commit(
         &format!("/v1/worker/run-sessions/{id}/steps"),
     )?;
     state.metrics.steps.fetch_add(1, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let input = state.payload.protect(request.input)?;
     let output = state.payload.protect(request.output)?;
     let mut step = engine
@@ -907,7 +906,7 @@ async fn worker_run_session_commit_batch(
         .metrics
         .steps
         .fetch_add(request.steps.len() as u64, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let mut steps = Vec::with_capacity(request.steps.len());
     for step in request.steps {
         steps.push(StepInput {
@@ -954,7 +953,7 @@ async fn worker_run_session_complete(
         "POST",
         &format!("/v1/worker/run-sessions/{id}/complete"),
     )?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let output = state.payload.protect(request.output)?;
     Ok(Json(reveal_execution(
         &state,
@@ -976,7 +975,7 @@ async fn worker_run_session_fail(
         "POST",
         &format!("/v1/worker/run-sessions/{id}/fail"),
     )?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.fail(&request.lease, request.error).await?,
@@ -997,7 +996,7 @@ async fn worker_run_session_suspend(
         "POST",
         &format!("/v1/worker/run-sessions/{id}/suspend"),
     )?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let mut wait = request.wait;
     if let WaitKind::Approval { request, .. } = &mut wait {
         *request = state.payload.protect(request.clone())?;
@@ -1014,7 +1013,7 @@ async fn worker_commit(
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/steps")?;
     state.metrics.steps.fetch_add(1, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let input = state.payload.protect(request.input)?;
     let output = state.payload.protect(request.output)?;
     let mut step = engine
@@ -1032,7 +1031,7 @@ async fn worker_complete(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/complete")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let output = state.payload.protect(request.output)?;
     Ok(Json(reveal_execution(
         &state,
@@ -1047,7 +1046,7 @@ async fn worker_fail(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/fail")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.fail(&request.lease, request.error).await?,
@@ -1061,7 +1060,7 @@ async fn worker_suspend(
 ) -> Result<Json<kasitek_execution_contracts::SuspendOutcome>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/suspend")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let mut wait = request.wait;
     if let WaitKind::Approval { request, .. } = &mut wait {
         *request = state.payload.protect(request.clone())?;
@@ -1075,7 +1074,7 @@ async fn admin_tick(
     headers: HeaderMap,
 ) -> Result<Json<Vec<ExecutionEvent>>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(engine.tick().await?))
 }
 
@@ -1085,7 +1084,7 @@ async fn admin_purge(
     Json(request): Json<PurgeRequest>,
 ) -> Result<Json<PurgeResponse>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     let purged = engine
         .store()
         .purge_terminal_before(kasitek_execution_contracts::Timestamp::from_millis(

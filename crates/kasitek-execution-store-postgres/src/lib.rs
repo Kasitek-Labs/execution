@@ -194,7 +194,7 @@ impl PgStore {
 #[async_trait]
 impl Store for PgStore {
     async fn insert(
-        &mut self,
+        &self,
         execution: Execution,
         events: Vec<ExecutionEvent>,
     ) -> Result<(), EngineError> {
@@ -220,7 +220,7 @@ impl Store for PgStore {
     }
 
     async fn update<F, T>(
-        &mut self,
+        &self,
         id: &ExecutionId,
         update: F,
     ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
@@ -266,7 +266,7 @@ impl Store for PgStore {
     }
 
     async fn claim_next(
-        &mut self,
+        &self,
         worker: &WorkerId,
         now: Timestamp,
         lease_ms: u64,
@@ -317,7 +317,7 @@ impl Store for PgStore {
         Ok(None)
     }
 
-    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
+    async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
         let contract_json = serde_json::to_string(&contract).map_err(json_error)?;
         sqlx::query(
             "INSERT INTO workload_contracts (workload, version, contract_json)

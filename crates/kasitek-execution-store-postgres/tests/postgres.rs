@@ -42,7 +42,7 @@ async fn postgres_round_trip_and_events() {
     let _guard = TEST_LOCK.lock().await;
     let id = unique("exec-pg");
     let clock = ManualClock::new(Timestamp::from_millis(1_000));
-    let mut engine = Engine::new(store().await, Box::new(clock));
+    let engine = Engine::new(store().await, Box::new(clock));
     engine.submit(submit(&id)).await.expect("submit");
     let lease = engine
         .lease(WorkerId::from("worker-1"), 30_000)
@@ -86,8 +86,8 @@ async fn postgres_two_workers_race_for_one_execution() {
     let first_store = store().await;
     let second_store = first_store.clone();
     let clock = ManualClock::new(Timestamp::from_millis(1_000));
-    let mut first = Engine::new(first_store, Box::new(clock.clone()));
-    let mut second = Engine::new(second_store, Box::new(clock));
+    let first = Engine::new(first_store, Box::new(clock.clone()));
+    let second = Engine::new(second_store, Box::new(clock));
     first.submit(submit(&id)).await.expect("submit");
 
     let (left, right) = tokio::join!(
@@ -108,7 +108,7 @@ async fn postgres_fences_stale_attempts() {
     let _guard = TEST_LOCK.lock().await;
     let id = unique("exec-pg-fence");
     let clock = ManualClock::new(Timestamp::from_millis(1_000));
-    let mut engine = Engine::new(store().await, Box::new(clock.clone()));
+    let engine = Engine::new(store().await, Box::new(clock.clone()));
     engine.submit(submit(&id)).await.expect("submit");
     let first = engine
         .lease(WorkerId::from("worker-1"), 1_000)
@@ -157,7 +157,7 @@ async fn postgres_idempotency_is_unique() {
     let _guard = TEST_LOCK.lock().await;
     let id = unique("exec-pg-idem");
     let clock = ManualClock::new(Timestamp::from_millis(1_000));
-    let mut engine = Engine::new(store().await, Box::new(clock));
+    let engine = Engine::new(store().await, Box::new(clock));
     let mut command = submit(&id);
     command.idempotency_key = Some(unique("key"));
     let first = engine.submit(command.clone()).await.expect("submit");
@@ -178,7 +178,7 @@ async fn postgres_idempotency_is_unique() {
 #[ignore = "requires TEST_DATABASE_URL"]
 async fn postgres_contracts_are_persisted() {
     let _guard = TEST_LOCK.lock().await;
-    let mut store = store().await;
+    let store = store().await;
     let contract = WorkloadContract::new(
         "agent",
         "v2",

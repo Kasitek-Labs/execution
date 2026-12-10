@@ -109,7 +109,7 @@ impl SqliteStore {
 #[async_trait::async_trait]
 impl Store for SqliteStore {
     async fn insert(
-        &mut self,
+        &self,
         execution: Execution,
         events: Vec<ExecutionEvent>,
     ) -> Result<(), EngineError> {
@@ -141,7 +141,7 @@ impl Store for SqliteStore {
     }
 
     async fn update<F, T>(
-        &mut self,
+        &self,
         id: &ExecutionId,
         update: F,
     ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
@@ -189,7 +189,7 @@ impl Store for SqliteStore {
     }
 
     async fn claim_next(
-        &mut self,
+        &self,
         worker: &WorkerId,
         now: Timestamp,
         lease_ms: u64,
@@ -241,7 +241,7 @@ impl Store for SqliteStore {
         Ok(None)
     }
 
-    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
+    async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
         let connection = self.connection.lock().map_err(lock_error)?;
         let contract_json = serde_json::to_string(&contract).map_err(json_error)?;
         connection
