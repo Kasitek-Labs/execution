@@ -40,7 +40,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 kasitek-execution-client = { path = "../kasitek-execution-client" }
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.13", features = ["json"] }
 tempfile = "3"
 
 [lints]
