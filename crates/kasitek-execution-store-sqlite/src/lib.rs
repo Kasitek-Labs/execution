@@ -183,7 +183,7 @@ impl Store for SqliteStore {
         let mut executions = Vec::new();
         for row in rows {
             let json = row.map_err(store_error)?;
-            executions.push(serde_json::from_str(&json).map_err(json_error)?);
+            executions.push(parse_execution(&json)?);
         }
         Ok(executions)
     }
@@ -503,6 +503,14 @@ fn save_execution(
     Ok(())
 }
 
+/// Deserialize persisted execution state and migrate it to the current
+/// schema version (pre-versioning records deserialize as version 0).
+fn parse_execution(json: &str) -> Result<Execution, EngineError> {
+    let mut execution: Execution = serde_json::from_str(json).map_err(json_error)?;
+    execution.normalize_schema()?;
+    Ok(execution)
+}
+
 fn load_execution(
     connection: &Connection,
     id: &ExecutionId,
@@ -515,7 +523,7 @@ fn load_execution(
         )
         .optional()
         .map_err(store_error)?
-        .map(|json| serde_json::from_str(&json).map_err(json_error))
+        .map(|json| parse_execution(&json))
         .transpose()
 }
 

@@ -18,7 +18,7 @@ pub use execution::{
     Attempt, AttemptOutcome, AttemptRecord, Budget, Execution, ExecutionError, ExecutionStatus,
     FailureOutcome, JsonValue, Lease, RetryPolicy, SignalOutcome, StepCommitOutcome, StepInput,
     StepKind, StepRecord, SubmitExecution, SuspendOutcome, Usage, Wait, WaitKind, WaitResolution,
-    WorkloadRef,
+    WorkloadRef, EXECUTION_SCHEMA_VERSION,
 };
 pub use ids::{AttemptId, ExecutionId, StepKey, WaitId, WorkerId};
 pub use protocol::{

@@ -25,4 +25,6 @@ pub enum EngineError {
     Store(String),
     #[error("protocol mismatch: {0}")]
     ProtocolMismatch(String),
+    #[error("unsupported execution schema version: {0}")]
+    UnsupportedSchemaVersion(u32),
 }
