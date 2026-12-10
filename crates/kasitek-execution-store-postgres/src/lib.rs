@@ -272,19 +272,26 @@ impl Store for PgStore {
         lease_ms: u64,
     ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError> {
         let mut tx = self.pool.begin().await.map_err(sql_error)?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM executions
-             WHERE status = 'ready' AND paused = false
-             ORDER BY created_at ASC, id ASC
-             LIMIT 10
-             FOR UPDATE SKIP LOCKED",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(sql_error)?;
-
-        for id in ids {
-            let execution_id = ExecutionId::from(id);
+        // Lock ONE candidate at a time. Locking a LIMIT 10 batch would lock
+        // every ready row, so concurrent claimers on other replicas would
+        // SKIP LOCKED past all of them and spuriously receive no work.
+        let mut excluded: Vec<String> = Vec::new();
+        loop {
+            let candidate: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM executions
+                 WHERE status = 'ready' AND paused = false AND NOT (id = ANY($1))
+                 ORDER BY created_at ASC, id ASC
+                 LIMIT 1
+                 FOR UPDATE SKIP LOCKED",
+            )
+            .bind(&excluded)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(sql_error)?;
+            let Some(id) = candidate else {
+                break;
+            };
+            let execution_id = ExecutionId::from(id.clone());
             let state_json: Option<String> =
                 sqlx::query_scalar("SELECT state_json FROM executions WHERE id = $1")
                     .bind(execution_id.as_str())
@@ -292,6 +299,7 @@ impl Store for PgStore {
                     .await
                     .map_err(sql_error)?;
             let Some(json) = state_json else {
+                excluded.push(id);
                 continue;
             };
             let mut execution = parse_execution(&json)?;
@@ -309,7 +317,10 @@ impl Store for PgStore {
                     tx.commit().await.map_err(sql_error)?;
                     return Ok(Some((lease, vec![event])));
                 }
-                Err(EngineError::InvalidTransition(_) | EngineError::Conflict(_)) => continue,
+                Err(EngineError::InvalidTransition(_) | EngineError::Conflict(_)) => {
+                    excluded.push(id);
+                    continue;
+                }
                 Err(error) => return Err(error),
             }
         }
