@@ -23,4 +23,6 @@ pub enum EngineError {
     Conflict(String),
     #[error("store error: {0}")]
     Store(String),
+    #[error("unsupported execution schema version: {0}")]
+    UnsupportedSchemaVersion(u32),
 }
