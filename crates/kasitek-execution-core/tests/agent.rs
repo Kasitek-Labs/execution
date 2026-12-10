@@ -190,7 +190,7 @@ async fn child_budget_reservation_is_atomic_and_rolls_up() {
 
 #[tokio::test]
 async fn submit_carries_budget_into_the_execution() {
-    let mut sim = Sim::new();
+    let sim = Sim::new();
     let mut submit = command("budgeted");
     submit.budget = Budget {
         max_tokens: Some(100),

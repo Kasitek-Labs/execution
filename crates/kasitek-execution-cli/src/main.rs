@@ -153,7 +153,7 @@ struct FailArgs {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let store = SqliteStore::open(&cli.db)?;
-    let mut engine = Engine::new(store, Box::new(SystemClock));
+    let engine = Engine::new(store, Box::new(SystemClock));
 
     let value: JsonValue = match cli.command {
         Command::Submit(args) => {
@@ -246,7 +246,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Purge { before } => {
             let count = engine
-                .store_mut()
+                .store()
                 .purge_terminal_before(Timestamp::from_millis(before))?;
             serde_json::json!({ "purged": count })
         }

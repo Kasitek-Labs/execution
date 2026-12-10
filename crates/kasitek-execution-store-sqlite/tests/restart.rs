@@ -7,7 +7,7 @@ use kasitek_execution_store_sqlite::SqliteStore;
 use serde_json::json;
 use tempfile::tempdir;
 
-async fn submit(engine: &mut Engine<SqliteStore>, id: &str) -> ExecutionId {
+async fn submit(engine: &Engine<SqliteStore>, id: &str) -> ExecutionId {
     engine
         .submit(SubmitExecution {
             execution_id: ExecutionId::from(id),
@@ -32,8 +32,8 @@ async fn committed_steps_and_fencing_survive_restart() {
 
     {
         let store = SqliteStore::open(&path).expect("open store");
-        let mut engine = Engine::new(store, Box::new(clock.clone()));
-        submit(&mut engine, "exec-1").await;
+        let engine = Engine::new(store, Box::new(clock.clone()));
+        submit(&engine, "exec-1").await;
         let lease = engine
             .lease(WorkerId::from("worker-1"), 1_000)
             .await
@@ -55,7 +55,7 @@ async fn committed_steps_and_fencing_survive_restart() {
     }
 
     let store = SqliteStore::open(&path).expect("reopen store");
-    let mut engine = Engine::new(store, Box::new(clock.clone()));
+    let engine = Engine::new(store, Box::new(clock.clone()));
     let execution = engine.get(&id).await.expect("execution");
     assert_eq!(execution.status, ExecutionStatus::Running);
     assert!(engine
@@ -114,8 +114,8 @@ async fn committed_steps_and_fencing_survive_restart() {
 async fn events_are_persisted_with_each_transition() {
     let store = SqliteStore::in_memory().expect("store");
     let clock = ManualClock::new(Timestamp::from_millis(1_000));
-    let mut engine = Engine::new(store, Box::new(clock));
-    let id = submit(&mut engine, "exec-1").await;
+    let engine = Engine::new(store, Box::new(clock));
+    let id = submit(&engine, "exec-1").await;
 
     let lease = engine
         .lease(WorkerId::from("worker-1"), 1_000)
@@ -154,7 +154,7 @@ async fn idempotency_key_survives_restart() {
 
     {
         let store = SqliteStore::open(&path).expect("open store");
-        let mut engine = Engine::new(store, Box::new(clock.clone()));
+        let engine = Engine::new(store, Box::new(clock.clone()));
         engine
             .submit(SubmitExecution {
                 execution_id: ExecutionId::from("exec-1"),
@@ -169,7 +169,7 @@ async fn idempotency_key_survives_restart() {
     }
 
     let store = SqliteStore::open(&path).expect("reopen store");
-    let mut engine = Engine::new(store, Box::new(clock));
+    let engine = Engine::new(store, Box::new(clock));
     let execution = engine
         .submit(SubmitExecution {
             execution_id: ExecutionId::from("exec-2"),
@@ -188,8 +188,8 @@ async fn idempotency_key_survives_restart() {
 async fn purge_removes_terminal_executions_and_events() {
     let store = SqliteStore::in_memory().expect("store");
     let clock = ManualClock::new(Timestamp::from_millis(1_000));
-    let mut engine = Engine::new(store, Box::new(clock));
-    let id = submit(&mut engine, "exec-1").await;
+    let engine = Engine::new(store, Box::new(clock));
+    let id = submit(&engine, "exec-1").await;
     let lease = engine
         .lease(WorkerId::from("worker-1"), 1_000)
         .await
@@ -198,7 +198,7 @@ async fn purge_removes_terminal_executions_and_events() {
     engine.complete(&lease, json!({})).await.expect("complete");
 
     let purged = engine
-        .store_mut()
+        .store()
         .purge_terminal_before(Timestamp::from_millis(u64::MAX))
         .expect("purge");
     assert_eq!(purged, 1);
@@ -222,7 +222,7 @@ async fn workload_contracts_survive_restart() {
     )
     .expect("contract");
     {
-        let mut store = SqliteStore::open(&path).expect("store");
+        let store = SqliteStore::open(&path).expect("store");
         store.put_contract(contract.clone()).await.expect("put");
     }
     let store = SqliteStore::open(&path).expect("reopen");

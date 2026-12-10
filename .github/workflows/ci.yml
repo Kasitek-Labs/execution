@@ -40,6 +40,9 @@ jobs:
       - run: cargo test -p kasitek-execution-store-postgres --test postgres -- --ignored
         env:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/engine_test
+      - run: cargo test -p kasitek-execution-server --test multi_replica -- --ignored
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/engine_test
 
   typescript:
     runs-on: ubuntu-latest

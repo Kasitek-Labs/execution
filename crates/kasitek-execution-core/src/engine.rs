@@ -19,7 +19,7 @@ pub const MAX_CHILDREN: usize = 16;
 pub struct Engine<S: Store> {
     store: S,
     clock: Box<dyn Clock>,
-    events: Vec<ExecutionEvent>,
+    events: std::sync::Mutex<Vec<ExecutionEvent>>,
 }
 
 impl<S: Store> Engine<S> {
@@ -28,7 +28,7 @@ impl<S: Store> Engine<S> {
         Self {
             store,
             clock,
-            events: Vec::new(),
+            events: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -37,22 +37,32 @@ impl<S: Store> Engine<S> {
         &self.store
     }
 
-    pub fn store_mut(&mut self) -> &mut S {
-        &mut self.store
-    }
-
     #[must_use]
     pub fn now(&self) -> kasitek_execution_contracts::Timestamp {
         self.clock.now()
     }
 
     /// Drain events emitted since the last call.
-    pub fn take_events(&mut self) -> Vec<ExecutionEvent> {
-        std::mem::take(&mut self.events)
+    pub fn take_events(&self) -> Vec<ExecutionEvent> {
+        std::mem::take(&mut *self.events.lock().expect("engine events lock poisoned"))
+    }
+
+    fn push_events(&self, events: Vec<ExecutionEvent>) {
+        self.events
+            .lock()
+            .expect("engine events lock poisoned")
+            .extend(events);
+    }
+
+    fn push_event(&self, event: ExecutionEvent) {
+        self.events
+            .lock()
+            .expect("engine events lock poisoned")
+            .push(event);
     }
 
     /// Accept an execution. Idempotency keys return the original execution.
-    pub async fn submit(&mut self, command: SubmitExecution) -> Result<Execution, EngineError> {
+    pub async fn submit(&self, command: SubmitExecution) -> Result<Execution, EngineError> {
         let now = self.clock.now();
         if let Some(key) = command.idempotency_key.as_deref() {
             if let Some(existing_id) = self.store.find_by_idempotency(key).await? {
@@ -78,13 +88,13 @@ impl<S: Store> Engine<S> {
             ready_event,
         ];
         self.store.insert(execution.clone(), events.clone()).await?;
-        self.events.extend(events);
+        self.push_events(events);
         Ok(execution)
     }
 
     /// Lease the next ready execution, if any.
     pub async fn lease(
-        &mut self,
+        &self,
         worker: WorkerId,
         lease_ms: u64,
     ) -> Result<Option<Lease>, EngineError> {
@@ -92,12 +102,12 @@ impl<S: Store> Engine<S> {
         let Some((lease, events)) = self.store.claim_next(&worker, now, lease_ms).await? else {
             return Ok(None);
         };
-        self.events.extend(events);
+        self.push_events(events);
         Ok(Some(lease))
     }
 
     /// Extend a lease.
-    pub async fn heartbeat(&mut self, lease: &Lease, lease_ms: u64) -> Result<Lease, EngineError> {
+    pub async fn heartbeat(&self, lease: &Lease, lease_ms: u64) -> Result<Lease, EngineError> {
         let now = self.clock.now();
         let (expires_at, events) = self
             .store
@@ -112,7 +122,7 @@ impl<S: Store> Engine<S> {
                 Ok((expires_at, events))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         Ok(Lease {
             expires_at,
             ..lease.clone()
@@ -140,7 +150,7 @@ impl<S: Store> Engine<S> {
 
     /// Commit a durable step. Re-committing the same key returns the original.
     pub async fn commit_step(
-        &mut self,
+        &self,
         lease: &Lease,
         key: StepKey,
         kind: StepKind,
@@ -165,7 +175,7 @@ impl<S: Store> Engine<S> {
                 Ok((outcome, events))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         match outcome {
             StepCommitOutcome::Committed(record) | StepCommitOutcome::AlreadyCommitted(record) => {
                 Ok(record)
@@ -174,7 +184,7 @@ impl<S: Store> Engine<S> {
     }
 
     pub async fn commit_steps(
-        &mut self,
+        &self,
         lease: &Lease,
         steps: Vec<StepInput>,
     ) -> Result<Vec<StepRecord>, EngineError> {
@@ -213,12 +223,12 @@ impl<S: Store> Engine<S> {
                 Ok((records, events))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         Ok(records)
     }
 
     pub async fn complete(
-        &mut self,
+        &self,
         lease: &Lease,
         output: JsonValue,
     ) -> Result<Execution, EngineError> {
@@ -236,7 +246,7 @@ impl<S: Store> Engine<S> {
                 ))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         let execution = self.get(&lease.execution_id).await?;
         self.release_parent(&execution).await?;
         self.resolve_parent_child_wait(&execution).await?;
@@ -244,7 +254,7 @@ impl<S: Store> Engine<S> {
     }
 
     pub async fn fail(
-        &mut self,
+        &self,
         lease: &Lease,
         error: ExecutionError,
     ) -> Result<Execution, EngineError> {
@@ -274,7 +284,7 @@ impl<S: Store> Engine<S> {
                 Ok((outcome, events))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         let execution = match outcome {
             FailureOutcome::RetryScheduled { .. } | FailureOutcome::Failed => {
                 self.get(&lease.execution_id).await?
@@ -286,7 +296,7 @@ impl<S: Store> Engine<S> {
     }
 
     pub async fn suspend(
-        &mut self,
+        &self,
         lease: &Lease,
         op_id: StepKey,
         kind: WaitKind,
@@ -322,12 +332,12 @@ impl<S: Store> Engine<S> {
                 Ok((outcome, events))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         Ok(outcome)
     }
 
     pub async fn resolve_wait(
-        &mut self,
+        &self,
         id: &ExecutionId,
         wait_id: &WaitId,
         resolution: WaitResolution,
@@ -346,12 +356,12 @@ impl<S: Store> Engine<S> {
                 Ok((step, events))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         self.get(id).await
     }
 
     pub async fn signal(
-        &mut self,
+        &self,
         id: &ExecutionId,
         name: impl Into<String>,
         payload: JsonValue,
@@ -379,14 +389,14 @@ impl<S: Store> Engine<S> {
                 Ok((outcome, events))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         match outcome {
             SignalOutcome::Resolved(_) | SignalOutcome::Queued => self.get(id).await,
         }
     }
 
     pub async fn cancel(
-        &mut self,
+        &self,
         id: &ExecutionId,
         reason: impl Into<String>,
     ) -> Result<Execution, EngineError> {
@@ -407,7 +417,7 @@ impl<S: Store> Engine<S> {
         self.get(id).await
     }
 
-    async fn cancel_one(&mut self, id: &ExecutionId, reason: &str) -> Result<(), EngineError> {
+    async fn cancel_one(&self, id: &ExecutionId, reason: &str) -> Result<(), EngineError> {
         let now = self.clock.now();
         let (_, events) = self
             .store
@@ -423,14 +433,14 @@ impl<S: Store> Engine<S> {
                 ))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         let execution = self.get(id).await?;
         self.release_parent(&execution).await?;
         self.resolve_parent_child_wait(&execution).await?;
         Ok(())
     }
 
-    async fn resolve_parent_child_wait(&mut self, child: &Execution) -> Result<(), EngineError> {
+    async fn resolve_parent_child_wait(&self, child: &Execution) -> Result<(), EngineError> {
         let Some(parent_id) = child.parent_id.clone() else {
             return Ok(());
         };
@@ -484,11 +494,11 @@ impl<S: Store> Engine<S> {
                 ))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         Ok(())
     }
 
-    async fn release_parent(&mut self, child: &Execution) -> Result<(), EngineError> {
+    async fn release_parent(&self, child: &Execution) -> Result<(), EngineError> {
         let Some(parent_id) = child.parent_id.as_ref() else {
             return Ok(());
         };
@@ -507,7 +517,7 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
-    pub async fn pause(&mut self, id: &ExecutionId) -> Result<Execution, EngineError> {
+    pub async fn pause(&self, id: &ExecutionId) -> Result<Execution, EngineError> {
         let now = self.clock.now();
         let (_, events) = self
             .store
@@ -522,11 +532,11 @@ impl<S: Store> Engine<S> {
                 ))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         self.get(id).await
     }
 
-    pub async fn resume(&mut self, id: &ExecutionId) -> Result<Execution, EngineError> {
+    pub async fn resume(&self, id: &ExecutionId) -> Result<Execution, EngineError> {
         let now = self.clock.now();
         let (_, events) = self
             .store
@@ -541,15 +551,12 @@ impl<S: Store> Engine<S> {
                 ))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         self.get(id).await
     }
 
     /// Register a workload version's step contract.
-    pub async fn register_contract(
-        &mut self,
-        contract: WorkloadContract,
-    ) -> Result<(), EngineError> {
+    pub async fn register_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
         self.store.put_contract(contract).await
     }
 
@@ -564,7 +571,7 @@ impl<S: Store> Engine<S> {
 
     /// Submit a child execution under `parent_id`.
     pub async fn submit_child(
-        &mut self,
+        &self,
         parent_id: &ExecutionId,
         command: SubmitExecution,
     ) -> Result<Execution, EngineError> {
@@ -589,13 +596,13 @@ impl<S: Store> Engine<S> {
             ready_event,
         ];
         self.store.insert(execution.clone(), events.clone()).await?;
-        self.events.extend(events);
+        self.push_events(events);
         Ok(execution)
     }
 
     /// Submit a child with an atomic reservation against the parent budget.
     pub async fn submit_child_with_budget(
-        &mut self,
+        &self,
         parent_id: &ExecutionId,
         command: SubmitExecution,
         budget: Budget,
@@ -639,7 +646,7 @@ impl<S: Store> Engine<S> {
                 .await;
             return Err(error);
         }
-        self.events.extend(events);
+        self.push_events(events);
         Ok(execution)
     }
 
@@ -656,7 +663,7 @@ impl<S: Store> Engine<S> {
 
     /// Set the execution budget.
     pub async fn set_budget(
-        &mut self,
+        &self,
         id: &ExecutionId,
         budget: Budget,
     ) -> Result<Execution, EngineError> {
@@ -672,7 +679,7 @@ impl<S: Store> Engine<S> {
 
     /// Add token/cost usage and emit a budget event when the cap is crossed.
     pub async fn charge(
-        &mut self,
+        &self,
         lease: &Lease,
         tokens: u64,
         cost_micros: u64,
@@ -695,13 +702,13 @@ impl<S: Store> Engine<S> {
                 Ok(((), events))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         self.get(&lease.execution_id).await
     }
 
     /// Set one keyed state value under the worker lease.
     pub async fn set_state(
-        &mut self,
+        &self,
         lease: &Lease,
         key: impl Into<String>,
         value: JsonValue,
@@ -715,16 +722,12 @@ impl<S: Store> Engine<S> {
                 Ok((event.clone(), vec![event]))
             })
             .await?;
-        self.events.push(event);
+        self.push_event(event);
         self.get(&lease.execution_id).await
     }
 
     /// Delete one keyed state value under the worker lease.
-    pub async fn delete_state(
-        &mut self,
-        lease: &Lease,
-        key: &str,
-    ) -> Result<Execution, EngineError> {
+    pub async fn delete_state(&self, lease: &Lease, key: &str) -> Result<Execution, EngineError> {
         let now = self.clock.now();
         let (event, _) = self
             .store
@@ -733,7 +736,7 @@ impl<S: Store> Engine<S> {
                 Ok((event.clone(), vec![event]))
             })
             .await?;
-        self.events.push(event);
+        self.push_event(event);
         self.get(&lease.execution_id).await
     }
 
@@ -747,7 +750,7 @@ impl<S: Store> Engine<S> {
 
     /// Re-pin a paused execution to a new workload version before resuming it.
     pub async fn reassign_version(
-        &mut self,
+        &self,
         id: &ExecutionId,
         version: impl Into<String>,
     ) -> Result<Execution, EngineError> {
@@ -778,7 +781,7 @@ impl<S: Store> Engine<S> {
                 ))
             })
             .await?;
-        self.events.extend(events);
+        self.push_events(events);
         self.get(id).await
     }
 
@@ -850,7 +853,7 @@ impl<S: Store> Engine<S> {
     }
 
     /// Advance every execution: timers, retries, and expired leases.
-    pub async fn tick(&mut self) -> Result<Vec<ExecutionEvent>, EngineError> {
+    pub async fn tick(&self) -> Result<Vec<ExecutionEvent>, EngineError> {
         let now = self.clock.now();
         let executions = self.store.list().await?;
         let mut emitted = Vec::new();
@@ -867,7 +870,7 @@ impl<S: Store> Engine<S> {
                 .await?;
             emitted.extend(events);
         }
-        self.events.extend(emitted.iter().cloned());
+        self.push_events(emitted.clone());
         Ok(emitted)
     }
 }
