@@ -310,8 +310,15 @@ pub enum StepCommitOutcome {
 pub enum WaitKind {
     Approval {
         request: JsonValue,
+        /// When to nudge the original approver (`WaitReminder` event).
         #[serde(default)]
         reminder_at: Option<Timestamp>,
+        /// When to escalate beyond the original approver
+        /// (`WaitEscalated` event). Escalation never auto-decides the wait;
+        /// it only notifies `escalation_target` (role/group) that the
+        /// approval is overdue. The wait stays pending until resolved.
+        #[serde(default)]
+        escalate_at: Option<Timestamp>,
         #[serde(default)]
         escalation_target: Option<String>,
     },
@@ -349,6 +356,8 @@ pub struct Wait {
     pub created_at: Timestamp,
     #[serde(default)]
     pub reminder_sent: bool,
+    #[serde(default)]
+    pub escalated: bool,
 }
 
 /// Resolution delivered to a wait.
@@ -415,9 +424,20 @@ pub struct SubmitExecution {
     pub budget: Budget,
 }
 
+/// Current persisted `Execution` schema version.
+///
+/// Versioning policy: persisted state carries `schema_version`. Records
+/// written before versioning existed deserialize as version 0 and are
+/// migrated to the current version on load (`normalize_schema`). Newer
+/// versions than this build understands are rejected rather than guessed at.
+pub const EXECUTION_SCHEMA_VERSION: u32 = 1;
+
 /// A durable execution and its journal.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Execution {
+    /// Persisted schema version. Absent in pre-versioning records (= 0).
+    #[serde(default)]
+    pub schema_version: u32,
     pub id: ExecutionId,
     pub workload: WorkloadRef,
     pub input: JsonValue,
@@ -470,6 +490,7 @@ impl Execution {
             }
         }
         Ok(Self {
+            schema_version: EXECUTION_SCHEMA_VERSION,
             id: command.execution_id,
             workload: command.workload,
             input: command.input,
@@ -501,6 +522,23 @@ impl Execution {
             reserved_cost_micros: 0,
             state: BTreeMap::new(),
         })
+    }
+
+    /// Migrate persisted state to the current schema version.
+    ///
+    /// Version 0 is the pre-versioning format: every field it carried is
+    /// still valid, and fields added since deserialize via `#[serde(default)]`,
+    /// so migration is a version bump. Future versions will fill defaults
+    /// here step by step (0 -> 1 -> 2 ...).
+    pub fn normalize_schema(&mut self) -> Result<(), EngineError> {
+        match self.schema_version {
+            0 => {
+                self.schema_version = EXECUTION_SCHEMA_VERSION;
+                Ok(())
+            }
+            version if version <= EXECUTION_SCHEMA_VERSION => Ok(()),
+            version => Err(EngineError::UnsupportedSchemaVersion(version)),
+        }
     }
 
     /// Transition `accepted` to `ready`.
@@ -687,6 +725,7 @@ impl Execution {
             fencing_token: attempt.fencing_token,
             created_at: now,
             reminder_sent: false,
+            escalated: false,
         };
         self.status = ExecutionStatus::Waiting;
         self.updated_at = now;
@@ -850,6 +889,27 @@ impl Execution {
         Ok(())
     }
 
+    /// Operator-initiated retry of a terminally failed execution.
+    ///
+    /// Committed steps stay journaled, so a resumed worker replays them
+    /// instead of re-executing. Clears the failure outcome for a fresh lease.
+    pub fn retry(&mut self, now: Timestamp) -> Result<(), EngineError> {
+        if self.status != ExecutionStatus::Failed {
+            return Err(EngineError::InvalidTransition(format!(
+                "cannot retry execution in {} status (only failed executions can be retried)",
+                self.status
+            )));
+        }
+        self.status = ExecutionStatus::Ready;
+        self.paused = false;
+        self.result = None;
+        self.last_error = None;
+        self.current_attempt = None;
+        self.next_attempt_at = Some(now);
+        self.updated_at = now;
+        Ok(())
+    }
+
     /// Advance timers, retries, and expired leases. Returns derived events.
     pub fn tick(&mut self, now: Timestamp) -> Result<Vec<ExecutionEvent>, EngineError> {
         let mut events = Vec::new();
@@ -943,6 +1003,24 @@ impl Execution {
                     if *reminder_at <= now && !wait.reminder_sent {
                         wait.reminder_sent = true;
                         events.push(ExecutionEvent::WaitReminder {
+                            execution_id: self.id.clone(),
+                            wait_id: wait.id.clone(),
+                            escalation_target: escalation_target.clone(),
+                            at: now,
+                        });
+                        self.updated_at = now;
+                    }
+                }
+                if let WaitKind::Approval {
+                    escalate_at: Some(escalate_at),
+                    escalation_target,
+                    ..
+                } = &wait.kind
+                {
+                    if *escalate_at <= now && !wait.escalated {
+                        wait.escalated = true;
+                        wait.reminder_sent = true;
+                        events.push(ExecutionEvent::WaitEscalated {
                             execution_id: self.id.clone(),
                             wait_id: wait.id.clone(),
                             escalation_target: escalation_target.clone(),

@@ -3,12 +3,17 @@ import type {
   Execution,
   JsonValue,
   Lease,
+  ProtocolInfo,
   StepRecord,
   SubmitExecution,
   SuspendOutcome,
   WaitKind,
   WaitResolution,
+  WorkerRegistration,
 } from "./types.js";
+
+/** Protocol version this SDK negotiates with the server. */
+export const PROTOCOL_VERSION = 1;
 
 export interface EngineClientOptions {
   baseUrl: string;
@@ -53,6 +58,23 @@ export class EngineClient {
     });
   }
 
+  /** Fetch the server's protocol advertisement (`GET /v1/protocol`). */
+  async protocol(): Promise<ProtocolInfo> {
+    return this.getJson<ProtocolInfo>("/v1/protocol");
+  }
+
+  /** Register a worker, negotiating the protocol version first. */
+  async registerWorker(
+    workerId: string,
+    capabilities: string[] = [],
+  ): Promise<WorkerRegistration> {
+    return this.postWorker<WorkerRegistration>(
+      "/v1/worker/register",
+      { worker_id: workerId, capabilities, protocol_version: PROTOCOL_VERSION },
+      workerId,
+    );
+  }
+
   async submit(command: SubmitExecution): Promise<Execution> {
     return this.post("/v1/executions", command);
   }
@@ -81,6 +103,22 @@ export class EngineClient {
 
   async resume(id: string): Promise<Execution> {
     return this.post(`/v1/executions/${encodeURIComponent(id)}/resume`, {});
+  }
+
+  /** Operator retry of a terminally failed execution (committed steps replay). */
+  async retry(id: string): Promise<Execution> {
+    return this.post(`/v1/executions/${encodeURIComponent(id)}/retry`, {});
+  }
+
+  /** Permanently purge a terminal execution and its journal. */
+  async purge(id: string): Promise<void> {
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/v1/executions/${encodeURIComponent(id)}`,
+      { method: "DELETE", headers: this.headers() },
+    );
+    if (!response.ok) {
+      throw new EngineApiError(response.status, await response.text());
+    }
   }
 
   async signal(id: string, name: string, payload: JsonValue): Promise<Execution> {

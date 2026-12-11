@@ -17,9 +17,10 @@ use axum::{Json, Router};
 use futures_util::stream;
 use hmac::{Hmac, Mac};
 use kasitek_execution_contracts::{
-    Budget, DeployImpact, EngineError, Execution, ExecutionError, ExecutionEvent, ExecutionId,
-    JsonValue, Lease, StepContract, StepInput, StepKey, StepKind, SubmitExecution, SuspendOutcome,
-    WaitId, WaitKind, WaitResolution, WorkerId, WorkloadContract,
+    negotiate_protocol, Budget, DeployImpact, EngineError, Execution, ExecutionError,
+    ExecutionEvent, ExecutionId, JsonValue, Lease, ProtocolInfo, StepContract, StepInput, StepKey,
+    StepKind, SubmitExecution, SuspendOutcome, WaitId, WaitKind, WaitResolution, WorkerId,
+    WorkloadContract,
 };
 use kasitek_execution_core::{Engine, Store};
 use kasitek_execution_store_postgres::PgStore;
@@ -33,7 +34,6 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex;
 use tower::limit::ConcurrencyLimitLayer;
 
 /// Store selected by the server binary.
@@ -68,7 +68,7 @@ impl ServerStore {
 #[async_trait::async_trait]
 impl Store for ServerStore {
     async fn insert(
-        &mut self,
+        &self,
         execution: Execution,
         events: Vec<ExecutionEvent>,
     ) -> Result<(), EngineError> {
@@ -86,7 +86,7 @@ impl Store for ServerStore {
     }
 
     async fn update<F, T>(
-        &mut self,
+        &self,
         id: &ExecutionId,
         update: F,
     ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
@@ -115,7 +115,7 @@ impl Store for ServerStore {
     }
 
     async fn claim_next(
-        &mut self,
+        &self,
         worker: &WorkerId,
         now: kasitek_execution_contracts::Timestamp,
         lease_ms: u64,
@@ -126,7 +126,14 @@ impl Store for ServerStore {
         }
     }
 
-    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
+    async fn delete(&self, id: &ExecutionId) -> Result<(), EngineError> {
+        match self {
+            Self::Sqlite(store) => store.delete(id).await,
+            Self::Postgres(store) => store.delete(id).await,
+        }
+    }
+
+    async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
         match self {
             Self::Sqlite(store) => store.put_contract(contract).await,
             Self::Postgres(store) => store.put_contract(contract).await,
@@ -156,6 +163,11 @@ pub struct ServerConfig {
     pub worker_secret: Option<String>,
     /// Optional 32-byte AES-256-GCM key, hex encoded.
     pub tenant_key: Option<String>,
+    /// Optional keyring spec `kid:hex,kid:hex` for payload encryption.
+    /// Takes precedence over `tenant_key` when set.
+    pub tenant_keys: Option<String>,
+    /// Active key id within `tenant_keys` used for new encryptions.
+    pub tenant_active_key_id: Option<String>,
     /// Extra redaction regexes applied to ingress payloads.
     pub redact_patterns: Vec<String>,
     /// Process-wide authorized requests per minute. `0` disables the limit.
@@ -169,6 +181,8 @@ impl Default for ServerConfig {
             tenant_id: "default".to_owned(),
             worker_secret: None,
             tenant_key: None,
+            tenant_keys: None,
+            tenant_active_key_id: None,
             redact_patterns: Vec::new(),
             rate_limit_per_minute: 600,
         }
@@ -201,7 +215,7 @@ impl Default for RateWindow {
 /// Shared server state.
 #[derive(Clone)]
 pub struct AppState {
-    pub engine: Arc<Mutex<Engine<ServerStore>>>,
+    pub engine: Arc<Engine<ServerStore>>,
     pub config: ServerConfig,
     pub metrics: Arc<Metrics>,
     pub payload: Arc<PayloadCodec>,
@@ -210,9 +224,16 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(engine: Engine<ServerStore>, config: ServerConfig) -> Result<Self, EngineError> {
-        let payload = PayloadCodec::new(config.tenant_key.as_deref(), &config.redact_patterns)?;
+        let payload = match config.tenant_keys.as_deref() {
+            Some(spec) if !spec.trim().is_empty() => PayloadCodec::with_keyring(
+                spec,
+                config.tenant_active_key_id.as_deref(),
+                &config.redact_patterns,
+            )?,
+            _ => PayloadCodec::new(config.tenant_key.as_deref(), &config.redact_patterns)?,
+        };
         Ok(Self {
-            engine: Arc::new(Mutex::new(engine)),
+            engine: Arc::new(engine),
             config,
             metrics: Arc::new(Metrics::default()),
             payload: Arc::new(payload),
@@ -226,6 +247,7 @@ pub fn app(state: AppState) -> Router {
     let metrics_state = state.clone();
     Router::new()
         .route("/health", get(health))
+        .route("/v1/protocol", get(protocol_info))
         .route("/ready", get(ready))
         .route("/metrics", get(metrics))
         .route("/openapi.json", get(openapi))
@@ -234,11 +256,15 @@ pub fn app(state: AppState) -> Router {
         .route("/ui/app.js", get(ui_app))
         .route("/ui/styles.css", get(ui_css))
         .route("/v1/executions", post(submit).get(list_executions))
-        .route("/v1/executions/:id", get(get_execution))
+        .route(
+            "/v1/executions/:id",
+            get(get_execution).delete(purge_execution),
+        )
         .route("/v1/executions/:id/steps/:key", get(get_step))
         .route("/v1/executions/:id/cancel", post(cancel))
         .route("/v1/executions/:id/pause", post(pause))
         .route("/v1/executions/:id/resume", post(resume))
+        .route("/v1/executions/:id/retry", post(retry_execution))
         .route("/v1/executions/:id/signals", post(signal))
         .route("/v1/executions/:id/events", get(events))
         .route(
@@ -333,6 +359,12 @@ async fn health() -> StatusCode {
     StatusCode::OK
 }
 
+/// Protocol advertisement for worker/client negotiation. Unauthenticated,
+/// like `/health`, so clients can probe before they have credentials wired.
+async fn protocol_info() -> Json<ProtocolInfo> {
+    Json(ProtocolInfo::current())
+}
+
 async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
     let body = format!(
         "# HELP engine_http_requests_total HTTP requests handled\n\
@@ -356,7 +388,7 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 async fn ready(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     engine
         .list()
         .await
@@ -430,7 +462,7 @@ async fn submit(
     let mut command = command;
     command.input = state.payload.redact(command.input);
     state.metrics.executions.fetch_add(1, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.submit(command).await?,
@@ -442,7 +474,7 @@ async fn list_executions(
     headers: HeaderMap,
 ) -> Result<Json<Vec<Execution>>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_executions(&state, engine.list().await?)?))
 }
 
@@ -452,7 +484,7 @@ async fn get_execution(
     Path(id): Path<String>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.get(&ExecutionId::from(id.as_str())).await?,
@@ -465,7 +497,7 @@ async fn get_step(
     Path((id, key)): Path<(String, String)>,
 ) -> Result<Json<Option<kasitek_execution_contracts::StepRecord>>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     let mut step = engine
         .get_step(&ExecutionId::from(id.as_str()), &StepKey::from(key))
         .await?;
@@ -483,7 +515,7 @@ async fn cancel(
     Json(request): Json<CancelRequest>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine
             .cancel(&ExecutionId::from(id.as_str()), request.reason)
@@ -497,7 +529,7 @@ async fn pause(
     Path(id): Path<String>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.pause(&ExecutionId::from(id.as_str())).await?,
@@ -510,11 +542,35 @@ async fn resume(
     Path(id): Path<String>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.resume(&ExecutionId::from(id.as_str())).await?,
     )?))
+}
+
+async fn retry_execution(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Execution>, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = &state.engine;
+    Ok(Json(reveal_execution(
+        &state,
+        engine.retry(&ExecutionId::from(id.as_str())).await?,
+    )?))
+}
+
+async fn purge_execution(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    authorize(&state, &headers)?;
+    let engine = &state.engine;
+    engine.purge(&ExecutionId::from(id.as_str())).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn signal(
@@ -524,7 +580,7 @@ async fn signal(
     Json(request): Json<SignalRequest>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine
             .signal(
@@ -544,7 +600,7 @@ async fn events(
 ) -> Result<Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>>, ApiError> {
     authorize(&state, &headers)?;
     let events = {
-        let engine = state.engine.lock().await;
+        let engine = &state.engine;
         engine
             .store()
             .events(&ExecutionId::from(id.as_str()))
@@ -574,7 +630,7 @@ async fn resolve_wait(
     Json(resolution): Json<WaitResolution>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine
             .resolve_wait(
@@ -593,7 +649,7 @@ async fn reassign_version(
     Json(request): Json<ReassignRequest>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine
@@ -617,7 +673,7 @@ async fn register_contract(
         dynamic_keys: request.dynamic_keys,
         allowed_kinds: request.allowed_kinds,
     };
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     engine.register_contract(contract.clone()).await?;
     Ok(Json(contract))
 }
@@ -628,7 +684,7 @@ async fn get_contract(
     Path((name, version)): Path<(String, String)>,
 ) -> Result<Json<Option<WorkloadContract>>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(engine.get_contract(&name, &version).await?))
 }
 
@@ -639,7 +695,7 @@ async fn impact(
     Query(query): Query<ImpactQuery>,
 ) -> Result<Json<DeployImpact>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine.deploy_impact(&name, &query.from, &query.to).await?,
     ))
@@ -655,7 +711,7 @@ async fn submit_child(
     let mut command = command;
     command.input = state.payload.redact(command.input);
     state.metrics.executions.fetch_add(1, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine
@@ -674,7 +730,7 @@ async fn submit_child_reserved(
     let mut command = request.command;
     command.input = state.payload.redact(command.input);
     state.metrics.executions.fetch_add(1, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine
@@ -689,7 +745,7 @@ async fn children(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<Execution>>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_executions(
         &state,
         engine.children(&ExecutionId::from(id.as_str())).await?,
@@ -703,7 +759,7 @@ async fn set_budget(
     Json(budget): Json<Budget>,
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine
@@ -718,7 +774,7 @@ async fn get_state(
     Path(id): Path<String>,
 ) -> Result<Json<std::collections::BTreeMap<String, JsonValue>>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     let mut state_map = engine.state(&ExecutionId::from(id.as_str())).await?;
     for value in state_map.values_mut() {
         *value = state.payload.reveal(value.clone())?;
@@ -733,7 +789,7 @@ async fn worker_set_state(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/state")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let value = state.payload.protect(request.value)?;
     Ok(Json(reveal_execution(
         &state,
@@ -748,7 +804,7 @@ async fn worker_delete_state(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/state/delete")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.delete_state(&request.lease, &request.key).await?,
@@ -762,7 +818,7 @@ async fn worker_charge(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/usage")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine
@@ -778,7 +834,7 @@ async fn worker_lease(
 ) -> Result<Json<Option<Lease>>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/lease")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let lease = engine.lease(request.worker_id, request.lease_ms).await?;
     if lease.is_some() {
         state.metrics.leases.fetch_add(1, Ordering::Relaxed);
@@ -793,7 +849,7 @@ async fn worker_heartbeat(
 ) -> Result<Json<Lease>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/heartbeat")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine.heartbeat(&request.lease, request.lease_ms).await?,
     ))
@@ -809,7 +865,7 @@ async fn worker_run_session_lease(
     let deadline = Instant::now() + Duration::from_millis(request.wait_ms.min(30_000));
     loop {
         let lease = {
-            let mut engine = state.engine.lock().await;
+            let engine = &state.engine;
             engine
                 .lease(request.worker_id.clone(), request.lease_ms)
                 .await?
@@ -849,7 +905,7 @@ async fn worker_run_session_heartbeat(
         "POST",
         &format!("/v1/worker/run-sessions/{id}/heartbeat"),
     )?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(
         engine.heartbeat(&request.lease, request.lease_ms).await?,
     ))
@@ -870,7 +926,7 @@ async fn worker_run_session_commit(
         &format!("/v1/worker/run-sessions/{id}/steps"),
     )?;
     state.metrics.steps.fetch_add(1, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let input = state.payload.protect(request.input)?;
     let output = state.payload.protect(request.output)?;
     let mut step = engine
@@ -899,7 +955,7 @@ async fn worker_run_session_commit_batch(
         .metrics
         .steps
         .fetch_add(request.steps.len() as u64, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let mut steps = Vec::with_capacity(request.steps.len());
     for step in request.steps {
         steps.push(StepInput {
@@ -924,8 +980,9 @@ async fn worker_register(
 ) -> Result<Json<RegisterResponse>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/register")?;
+    let negotiated = negotiate_protocol(request.protocol_version)?;
     Ok(Json(RegisterResponse {
-        protocol_version: 1,
+        protocol_version: negotiated,
         worker_id: request.worker_id,
         capabilities: request.capabilities,
     }))
@@ -945,7 +1002,7 @@ async fn worker_run_session_complete(
         "POST",
         &format!("/v1/worker/run-sessions/{id}/complete"),
     )?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let output = state.payload.protect(request.output)?;
     Ok(Json(reveal_execution(
         &state,
@@ -967,7 +1024,7 @@ async fn worker_run_session_fail(
         "POST",
         &format!("/v1/worker/run-sessions/{id}/fail"),
     )?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.fail(&request.lease, request.error).await?,
@@ -988,7 +1045,7 @@ async fn worker_run_session_suspend(
         "POST",
         &format!("/v1/worker/run-sessions/{id}/suspend"),
     )?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let mut wait = request.wait;
     if let WaitKind::Approval { request, .. } = &mut wait {
         *request = state.payload.protect(request.clone())?;
@@ -1005,7 +1062,7 @@ async fn worker_commit(
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/steps")?;
     state.metrics.steps.fetch_add(1, Ordering::Relaxed);
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let input = state.payload.protect(request.input)?;
     let output = state.payload.protect(request.output)?;
     let mut step = engine
@@ -1023,7 +1080,7 @@ async fn worker_complete(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/complete")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let output = state.payload.protect(request.output)?;
     Ok(Json(reveal_execution(
         &state,
@@ -1038,7 +1095,7 @@ async fn worker_fail(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/fail")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(reveal_execution(
         &state,
         engine.fail(&request.lease, request.error).await?,
@@ -1052,7 +1109,7 @@ async fn worker_suspend(
 ) -> Result<Json<kasitek_execution_contracts::SuspendOutcome>, ApiError> {
     authorize(&state, &headers)?;
     authorize_worker(&state, &headers, "POST", "/v1/worker/suspend")?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     let mut wait = request.wait;
     if let WaitKind::Approval { request, .. } = &mut wait {
         *request = state.payload.protect(request.clone())?;
@@ -1066,7 +1123,7 @@ async fn admin_tick(
     headers: HeaderMap,
 ) -> Result<Json<Vec<ExecutionEvent>>, ApiError> {
     authorize(&state, &headers)?;
-    let mut engine = state.engine.lock().await;
+    let engine = &state.engine;
     Ok(Json(engine.tick().await?))
 }
 
@@ -1076,7 +1133,7 @@ async fn admin_purge(
     Json(request): Json<PurgeRequest>,
 ) -> Result<Json<PurgeResponse>, ApiError> {
     authorize(&state, &headers)?;
-    let engine = state.engine.lock().await;
+    let engine = &state.engine;
     let purged = engine
         .store()
         .purge_terminal_before(kasitek_execution_contracts::Timestamp::from_millis(
@@ -1272,6 +1329,11 @@ impl From<EngineError> for ApiError {
             EngineError::Terminal => (StatusCode::CONFLICT, "TERMINAL"),
             EngineError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
             EngineError::Store(_) => (StatusCode::INTERNAL_SERVER_ERROR, "STORE"),
+            EngineError::ProtocolMismatch(_) => (StatusCode::UPGRADE_REQUIRED, "PROTOCOL_MISMATCH"),
+            EngineError::UnsupportedSchemaVersion(_) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "UNSUPPORTED_SCHEMA_VERSION",
+            ),
         };
         Self {
             status,
@@ -1349,6 +1411,9 @@ struct RegisterRequest {
     worker_id: WorkerId,
     #[serde(default)]
     capabilities: Vec<String>,
+    /// Optional: protocol version the worker wants to negotiate.
+    #[serde(default)]
+    protocol_version: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1438,4 +1503,69 @@ struct PurgeRequest {
 #[derive(Debug, Serialize)]
 struct PurgeResponse {
     purged: u64,
+}
+
+/// Build a rustls configuration that requires client certificates chaining
+/// to `client_ca_pem` (mTLS). The handshake fails for clients without a
+/// certificate or with one issued by a different CA.
+///
+/// Certificate identity (subject/SAN) is available to handlers via the
+/// TLS connection; authorization still applies the normal bearer-token,
+/// tenant, and worker-signature checks on top.
+pub fn mtls_rustls_config(
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    client_ca_pem: &[u8],
+) -> Result<axum_server::tls_rustls::RustlsConfig, std::io::Error> {
+    use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+
+    fn io_err(message: impl Into<String>) -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
+    }
+
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| io_err(format!("invalid server certificate PEM: {e}")))?;
+    if certs.is_empty() {
+        return Err(io_err("server certificate PEM contains no certificates"));
+    }
+    let key = PrivateKeyDer::from_pem_slice(key_pem)
+        .map_err(|e| io_err(format!("invalid private key PEM: {e}")))?;
+
+    let mut roots = rustls::RootCertStore::empty();
+    let ca_certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(client_ca_pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| io_err(format!("invalid client CA PEM: {e}")))?;
+    if ca_certs.is_empty() {
+        return Err(io_err("client CA PEM contains no certificates"));
+    }
+    let (added, _) = roots.add_parsable_certificates(ca_certs);
+    if added == 0 {
+        return Err(io_err("client CA PEM contains no usable certificates"));
+    }
+
+    let provider = match rustls::crypto::CryptoProvider::get_default() {
+        Some(provider) => provider.clone(),
+        None => {
+            let provider = rustls::crypto::aws_lc_rs::default_provider();
+            let _ = provider.clone().install_default();
+            std::sync::Arc::new(provider)
+        }
+    };
+
+    let verifier = rustls::server::WebPkiClientVerifier::builder(roots.into())
+        .build()
+        .map_err(|e| io_err(format!("invalid client CA store: {e}")))?;
+
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
+        .map_err(|e| io_err(format!("unsupported TLS versions: {e}")))?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs, key)
+        .map_err(|e| io_err(format!("invalid server certificate/key: {e}")))?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+
+    Ok(axum_server::tls_rustls::RustlsConfig::from_config(
+        std::sync::Arc::new(config),
+    ))
 }

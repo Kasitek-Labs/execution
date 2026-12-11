@@ -21,7 +21,7 @@ axum = "0.7"
 axum-server = { version = "0.9", features = ["tls-rustls"] }
 tower = { version = "0.5", features = ["limit"] }
 aes-gcm = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 regex = "1"
 hmac = "0.12"
 sha2 = "0.10"
@@ -37,10 +37,12 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 futures-util = "0.3"
 serde.workspace = true
 serde_json.workspace = true
+rustls = { version = "0.23", features = ["aws_lc_rs", "tls12"] }
+rustls-pki-types = "1"
 
 [dev-dependencies]
 kasitek-execution-client = { path = "../kasitek-execution-client" }
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
 tempfile = "3"
 
 [lints]

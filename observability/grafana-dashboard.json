@@ -1,0 +1,75 @@
+{
+  "title": "KasiTek Execution",
+  "uid": "kasitek-execution",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "tags": ["kasitek", "execution"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Engine up",
+      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "up{job=\"kasitek-execution\"}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "mappings": [
+        { "type": "value", "options": { "0": { "text": "DOWN", "color": "red" }, "1": { "text": "UP", "color": "green" } } },
+        { "type": "special", "options": { "match": "null", "result": { "text": "NO DATA" } } }
+      ] }, "overrides": [] },
+      "options": {}
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Executions submitted (total)",
+      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "engine_executions_total{job=\"kasitek-execution\"}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": {}
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Steps committed (total)",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "engine_steps_total{job=\"kasitek-execution\"}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": {}
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "HTTP requests (total)",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 4 },
+      "targets": [{ "expr": "engine_http_requests_total{job=\"kasitek-execution\"}", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": {}
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Rates (per second)",
+      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "rate(engine_executions_total{job=\"kasitek-execution\"}[5m])", "legendFormat": "executions", "refId": "A" },
+        { "expr": "rate(engine_steps_total{job=\"kasitek-execution\"}[5m])", "legendFormat": "steps", "refId": "B" },
+        { "expr": "rate(engine_leases_total{job=\"kasitek-execution\"}[5m])", "legendFormat": "leases", "refId": "C" },
+        { "expr": "rate(engine_http_requests_total{job=\"kasitek-execution\"}[5m])", "legendFormat": "http", "refId": "D" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list" } }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Steps per execution (5m ratio)",
+      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "rate(engine_steps_total{job=\"kasitek-execution\"}[5m]) / clamp_min(rate(engine_executions_total{job=\"kasitek-execution\"}[5m]), 0.0001)", "legendFormat": "steps/exec", "refId": "A" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list" } }
+    }
+  ]
+}

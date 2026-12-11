@@ -194,7 +194,7 @@ impl PgStore {
 #[async_trait]
 impl Store for PgStore {
     async fn insert(
-        &mut self,
+        &self,
         execution: Execution,
         events: Vec<ExecutionEvent>,
     ) -> Result<(), EngineError> {
@@ -220,7 +220,7 @@ impl Store for PgStore {
     }
 
     async fn update<F, T>(
-        &mut self,
+        &self,
         id: &ExecutionId,
         update: F,
     ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
@@ -236,7 +236,7 @@ impl Store for PgStore {
                 .await
                 .map_err(sql_error)?;
         let mut execution = state_json
-            .map(|json| serde_json::from_str(&json).map_err(json_error))
+            .map(|json| parse_execution(&json))
             .transpose()?
             .ok_or_else(|| EngineError::NotFound(id.to_string()))?;
         let (result, events) = update(&mut execution)?;
@@ -261,30 +261,37 @@ impl Store for PgStore {
                 .await
                 .map_err(sql_error)?;
         rows.into_iter()
-            .map(|json| serde_json::from_str(&json).map_err(json_error))
+            .map(|json| parse_execution(&json))
             .collect()
     }
 
     async fn claim_next(
-        &mut self,
+        &self,
         worker: &WorkerId,
         now: Timestamp,
         lease_ms: u64,
     ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError> {
         let mut tx = self.pool.begin().await.map_err(sql_error)?;
-        let ids: Vec<String> = sqlx::query_scalar(
-            "SELECT id FROM executions
-             WHERE status = 'ready' AND paused = false
-             ORDER BY created_at ASC, id ASC
-             LIMIT 10
-             FOR UPDATE SKIP LOCKED",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(sql_error)?;
-
-        for id in ids {
-            let execution_id = ExecutionId::from(id);
+        // Lock ONE candidate at a time. Locking a LIMIT 10 batch would lock
+        // every ready row, so concurrent claimers on other replicas would
+        // SKIP LOCKED past all of them and spuriously receive no work.
+        let mut excluded: Vec<String> = Vec::new();
+        loop {
+            let candidate: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM executions
+                 WHERE status = 'ready' AND paused = false AND NOT (id = ANY($1))
+                 ORDER BY created_at ASC, id ASC
+                 LIMIT 1
+                 FOR UPDATE SKIP LOCKED",
+            )
+            .bind(&excluded)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(sql_error)?;
+            let Some(id) = candidate else {
+                break;
+            };
+            let execution_id = ExecutionId::from(id.clone());
             let state_json: Option<String> =
                 sqlx::query_scalar("SELECT state_json FROM executions WHERE id = $1")
                     .bind(execution_id.as_str())
@@ -292,9 +299,10 @@ impl Store for PgStore {
                     .await
                     .map_err(sql_error)?;
             let Some(json) = state_json else {
+                excluded.push(id);
                 continue;
             };
-            let mut execution: Execution = serde_json::from_str(&json).map_err(json_error)?;
+            let mut execution = parse_execution(&json)?;
             match execution.lease(worker.clone(), now, lease_ms) {
                 Ok(lease) => {
                     let event = ExecutionEvent::Leased {
@@ -309,7 +317,10 @@ impl Store for PgStore {
                     tx.commit().await.map_err(sql_error)?;
                     return Ok(Some((lease, vec![event])));
                 }
-                Err(EngineError::InvalidTransition(_) | EngineError::Conflict(_)) => continue,
+                Err(EngineError::InvalidTransition(_) | EngineError::Conflict(_)) => {
+                    excluded.push(id);
+                    continue;
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -317,7 +328,32 @@ impl Store for PgStore {
         Ok(None)
     }
 
-    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
+    async fn delete(&self, id: &ExecutionId) -> Result<(), EngineError> {
+        let mut tx = self.pool.begin().await.map_err(sql_error)?;
+        for table in [
+            "steps",
+            "attempts",
+            "waits",
+            "signals",
+            "events",
+            "idempotency_keys",
+        ] {
+            let sql = format!("DELETE FROM {table} WHERE execution_id = $1");
+            sqlx::query(&sql)
+                .bind(id.as_str())
+                .execute(&mut *tx)
+                .await
+                .map_err(sql_error)?;
+        }
+        sqlx::query("DELETE FROM executions WHERE id = $1")
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(sql_error)?;
+        tx.commit().await.map_err(sql_error)
+    }
+
+    async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
         let contract_json = serde_json::to_string(&contract).map_err(json_error)?;
         sqlx::query(
             "INSERT INTO workload_contracts (workload, version, contract_json)
@@ -353,6 +389,14 @@ impl Store for PgStore {
     }
 }
 
+/// Deserialize persisted execution state and migrate it to the current
+/// schema version (pre-versioning records deserialize as version 0).
+fn parse_execution(json: &str) -> Result<Execution, EngineError> {
+    let mut execution: Execution = serde_json::from_str(json).map_err(json_error)?;
+    execution.normalize_schema()?;
+    Ok(execution)
+}
+
 async fn load_execution(pool: &PgPool, id: &ExecutionId) -> Result<Option<Execution>, EngineError> {
     let state_json: Option<String> =
         sqlx::query_scalar("SELECT state_json FROM executions WHERE id = $1")
@@ -360,9 +404,7 @@ async fn load_execution(pool: &PgPool, id: &ExecutionId) -> Result<Option<Execut
             .fetch_optional(pool)
             .await
             .map_err(sql_error)?;
-    state_json
-        .map(|json| serde_json::from_str(&json).map_err(json_error))
-        .transpose()
+    state_json.map(|json| parse_execution(&json)).transpose()
 }
 
 async fn save_execution(
@@ -547,7 +589,8 @@ fn event_at(event: &ExecutionEvent) -> Timestamp {
         | ExecutionEvent::StateChanged { at, .. }
         | ExecutionEvent::StateDeleted { at, .. }
         | ExecutionEvent::BudgetExceeded { at, .. }
-        | ExecutionEvent::WaitReminder { at, .. } => *at,
+        | ExecutionEvent::WaitReminder { at, .. }
+        | ExecutionEvent::WaitEscalated { at, .. } => *at,
     }
 }
 

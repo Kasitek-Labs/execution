@@ -1,13 +1,25 @@
 //! Command-line client for the execution engine.
+//!
+//! Exit-code contract:
+//! - `0` — success; the result is printed as JSON on stdout.
+//! - `1` — engine/store failure; a JSON error object
+//!   `{"error":{"code":..., "message":...}}` is printed on stderr.
+//! - `2` — usage error (clap parse failures and invalid argument values
+//!   such as malformed `--input` JSON); JSON error on stderr for
+//!   value-level usage errors.
+//!
+//! stdout is reserved for machine-readable output; diagnostics go to stderr.
 
 use clap::{Args, Parser, Subcommand};
 use kasitek_execution_contracts::{
-    AttemptId, ExecutionError, ExecutionId, JsonValue, Lease, RetryPolicy, StepKey, StepKind,
-    SubmitExecution, Timestamp, WorkerId, WorkloadRef,
+    AttemptId, EngineError, ExecutionError, ExecutionId, JsonValue, Lease, RetryPolicy, StepKey,
+    StepKind, SubmitExecution, Timestamp, WorkerId, WorkloadRef,
 };
 use kasitek_execution_core::{Engine, SystemClock};
 use kasitek_execution_store_sqlite::SqliteStore;
+use std::fmt;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 #[derive(Debug, Parser)]
 #[command(name = "kasitek-execution", about = "Durable execution engine CLI")]
@@ -149,11 +161,99 @@ struct FailArgs {
     retryable: bool,
 }
 
+/// CLI errors mapped to the documented exit-code contract.
+enum CliError {
+    /// Invalid argument value (exit 2).
+    Usage(String),
+    /// Engine/store failure (exit 1).
+    Engine(EngineError),
+    /// Anything else (exit 1).
+    Other(String),
+}
+
+impl CliError {
+    fn code(&self) -> &'static str {
+        match self {
+            CliError::Usage(_) => "USAGE",
+            CliError::Engine(error) => match error {
+                EngineError::NotFound(_) => "NOT_FOUND",
+                EngineError::Validation(_) => "VALIDATION",
+                EngineError::InvalidTransition(_) => "INVALID_TRANSITION",
+                EngineError::StaleAttempt => "STALE_ATTEMPT",
+                EngineError::LeaseExpired => "LEASE_EXPIRED",
+                EngineError::IdempotencyConflict => "IDEMPOTENCY_CONFLICT",
+                EngineError::Terminal => "TERMINAL",
+                EngineError::Conflict(_) => "CONFLICT",
+                EngineError::Store(_) => "STORE",
+                EngineError::UnsupportedSchemaVersion(_) => "UNSUPPORTED_SCHEMA_VERSION",
+                EngineError::ProtocolMismatch(_) => "PROTOCOL_MISMATCH",
+            },
+            CliError::Other(_) => "ERROR",
+        }
+    }
+
+    fn exit_code(&self) -> ExitCode {
+        match self {
+            CliError::Usage(_) => ExitCode::from(2),
+            CliError::Engine(_) | CliError::Other(_) => ExitCode::from(1),
+        }
+    }
+}
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CliError::Usage(message) => write!(f, "{message}"),
+            CliError::Engine(error) => write!(f, "{error}"),
+            CliError::Other(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl From<EngineError> for CliError {
+    fn from(error: EngineError) -> Self {
+        CliError::Engine(error)
+    }
+}
+
+impl From<serde_json::Error> for CliError {
+    fn from(error: serde_json::Error) -> Self {
+        CliError::Other(error.to_string())
+    }
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> ExitCode {
+    match run().await {
+        Ok(value) => match serde_json::to_string_pretty(&value) {
+            Ok(text) => {
+                println!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"error": {"code": "ERROR", "message": error.to_string()}})
+                );
+                ExitCode::from(1)
+            }
+        },
+        Err(error) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "error": { "code": error.code(), "message": error.to_string() }
+                })
+            );
+            error.exit_code()
+        }
+    }
+}
+
+async fn run() -> Result<JsonValue, CliError> {
     let cli = Cli::parse();
-    let store = SqliteStore::open(&cli.db)?;
-    let mut engine = Engine::new(store, Box::new(SystemClock));
+    let store = SqliteStore::open(&cli.db).map_err(|e| CliError::Other(e.to_string()))?;
+    let engine = Engine::new(store, Box::new(SystemClock));
 
     let value: JsonValue = match cli.command {
         Command::Submit(args) => {
@@ -246,20 +346,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Purge { before } => {
             let count = engine
-                .store_mut()
+                .store()
                 .purge_terminal_before(Timestamp::from_millis(before))?;
             serde_json::json!({ "purged": count })
         }
     };
 
-    println!("{}", serde_json::to_string_pretty(&value)?);
-    Ok(())
+    Ok(value)
 }
 
-fn json_arg(value: &str) -> Result<JsonValue, Box<dyn std::error::Error>> {
+fn json_arg(value: &str) -> Result<JsonValue, CliError> {
     let content = match value.strip_prefix('@') {
-        Some(path) => std::fs::read_to_string(path)?,
+        Some(path) => std::fs::read_to_string(path).map_err(|e| CliError::Usage(e.to_string()))?,
         None => value.to_owned(),
     };
-    Ok(serde_json::from_str(&content)?)
+    serde_json::from_str(&content).map_err(|e| CliError::Usage(e.to_string()))
 }

@@ -8,6 +8,7 @@ pub mod errors;
 pub mod events;
 pub mod execution;
 pub mod ids;
+pub mod protocol;
 pub mod time;
 pub mod workload;
 
@@ -17,8 +18,11 @@ pub use execution::{
     Attempt, AttemptOutcome, AttemptRecord, Budget, Execution, ExecutionError, ExecutionStatus,
     FailureOutcome, JsonValue, Lease, RetryPolicy, SignalOutcome, StepCommitOutcome, StepInput,
     StepKind, StepRecord, SubmitExecution, SuspendOutcome, Usage, Wait, WaitKind, WaitResolution,
-    WorkloadRef,
+    WorkloadRef, EXECUTION_SCHEMA_VERSION,
 };
 pub use ids::{AttemptId, ExecutionId, StepKey, WaitId, WorkerId};
+pub use protocol::{
+    negotiate_protocol, ProtocolInfo, MIN_SUPPORTED_PROTOCOL_VERSION, PROTOCOL_VERSION,
+};
 pub use time::Timestamp;
 pub use workload::{DeployImpact, ImpactExecution, StepContract, WorkloadContract};

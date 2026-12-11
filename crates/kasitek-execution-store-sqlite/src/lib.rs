@@ -109,7 +109,7 @@ impl SqliteStore {
 #[async_trait::async_trait]
 impl Store for SqliteStore {
     async fn insert(
-        &mut self,
+        &self,
         execution: Execution,
         events: Vec<ExecutionEvent>,
     ) -> Result<(), EngineError> {
@@ -141,7 +141,7 @@ impl Store for SqliteStore {
     }
 
     async fn update<F, T>(
-        &mut self,
+        &self,
         id: &ExecutionId,
         update: F,
     ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
@@ -183,13 +183,13 @@ impl Store for SqliteStore {
         let mut executions = Vec::new();
         for row in rows {
             let json = row.map_err(store_error)?;
-            executions.push(serde_json::from_str(&json).map_err(json_error)?);
+            executions.push(parse_execution(&json)?);
         }
         Ok(executions)
     }
 
     async fn claim_next(
-        &mut self,
+        &self,
         worker: &WorkerId,
         now: Timestamp,
         lease_ms: u64,
@@ -241,7 +241,29 @@ impl Store for SqliteStore {
         Ok(None)
     }
 
-    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
+    async fn delete(&self, id: &ExecutionId) -> Result<(), EngineError> {
+        let mut connection = self.connection.lock().map_err(lock_error)?;
+        let tx = connection.transaction().map_err(store_error)?;
+        for table in [
+            "steps",
+            "attempts",
+            "waits",
+            "signals",
+            "events",
+            "idempotency_keys",
+        ] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE execution_id = ?1"),
+                params![id.as_str()],
+            )
+            .map_err(store_error)?;
+        }
+        tx.execute("DELETE FROM executions WHERE id = ?1", params![id.as_str()])
+            .map_err(store_error)?;
+        tx.commit().map_err(store_error)
+    }
+
+    async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
         let connection = self.connection.lock().map_err(lock_error)?;
         let contract_json = serde_json::to_string(&contract).map_err(json_error)?;
         connection
@@ -503,6 +525,14 @@ fn save_execution(
     Ok(())
 }
 
+/// Deserialize persisted execution state and migrate it to the current
+/// schema version (pre-versioning records deserialize as version 0).
+fn parse_execution(json: &str) -> Result<Execution, EngineError> {
+    let mut execution: Execution = serde_json::from_str(json).map_err(json_error)?;
+    execution.normalize_schema()?;
+    Ok(execution)
+}
+
 fn load_execution(
     connection: &Connection,
     id: &ExecutionId,
@@ -515,7 +545,7 @@ fn load_execution(
         )
         .optional()
         .map_err(store_error)?
-        .map(|json| serde_json::from_str(&json).map_err(json_error))
+        .map(|json| parse_execution(&json))
         .transpose()
 }
 
@@ -541,7 +571,8 @@ fn event_at(event: &ExecutionEvent) -> Timestamp {
         | ExecutionEvent::StateChanged { at, .. }
         | ExecutionEvent::StateDeleted { at, .. }
         | ExecutionEvent::BudgetExceeded { at, .. }
-        | ExecutionEvent::WaitReminder { at, .. } => *at,
+        | ExecutionEvent::WaitReminder { at, .. }
+        | ExecutionEvent::WaitEscalated { at, .. } => *at,
     }
 }
 

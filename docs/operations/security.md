@@ -37,6 +37,26 @@ the body; the HMAC binds identity, path, and time.
   idempotency comparison.
 - Keep large artifacts in private object storage and pass references.
 
+### Key rotation
+
+Set `ENGINE_TENANT_KEYS=k1:<hex>,k2:<hex>` and
+`ENGINE_TENANT_ACTIVE_KEY_ID` to encrypt with a keyring. New envelopes are
+v2 and carry their `kid`; legacy v1 envelopes decrypt with the `legacy`
+key (a single `ENGINE_TENANT_KEY` is migrated to that kid automatically).
+
+Rotation procedure:
+
+1. Deploy with both keys in the ring, old key active — reads keep working,
+   writes still use the old key.
+2. Switch `ENGINE_TENANT_ACTIVE_KEY_ID` to the new kid and redeploy —
+   new writes use the new key; old payloads still decrypt.
+3. After confirming no legacy envelopes remain in flight (all retained
+   executions written after the switch), remove the old key from the ring.
+
+Do not roll back to a pre-keyring binary after v2 envelopes exist: it cannot
+read them. Cloud KMS integration is a future loader for the same keyring
+spec (keys are resolved at startup today).
+
 ## Abuse limits
 
 - HTTP request bodies are capped at 1 MiB.
@@ -61,9 +81,53 @@ the body; the HMAC binds identity, path, and time.
 - Back up and restore with the database operator's tooling; see
   [backup and restore](backup-restore.md).
 
-## Known gaps
+## Approval waits and escalation
 
-- mTLS client certificates are terminated at the proxy; the Rust server enables
-  TLS but not client-CA verification.
-- Per-tenant key rotation and multi-tenant keyrings are not implemented.
+Approval waits are two-stage and never auto-decide:
+
+1. **`reminder_at`** — at this time the engine emits `WaitReminder` once,
+   nudging the original approver. The wait stays pending.
+2. **`escalate_at`** — at this time the engine emits `WaitEscalated` once,
+   carrying `escalation_target` (a role/group string such as `ops-lead`).
+   The host/server is responsible for notifying that target; whether a
+   second approver is required is host policy (see the runtime's approval
+   policy), not an engine decision.
+
+Both stages fire exactly once per wait (persisted flags), only while the
+execution is still `Waiting`, and resolving the wait before a deadline
+suppresses the later stages. Deadlines are evaluated when the engine ticks
+(`tick()` / lease expiry path); operators driving long-lived waits should
+tick regularly or rely on request-driven ticks.
+
+## Effect reconciliation
+
+A worker can crash *after* an external effect (charge, email, refund) is
+applied but *before* the step commit lands. On resume the journal has no
+record of the step, so the effect would run again unless the host
+reconciles first. The engine cannot make a non-idempotent provider safe by
+itself; hosts choose one of these policies per effect:
+
+| Provider type | Policy |
+|---|---|
+| Accepts an idempotency key | Pass `effectIdempotencyKey(executionId, opId)` (TS) / `effect_idempotency_key(...)` (Rust) — stable across resumes because op ids are deterministic. Re-execution presents the same key and the provider dedupes. |
+| Queryable by key/reference | Before re-executing, query the provider with the same key. If it applied, `commitStep` with the provider's result instead of executing again. |
+| Neither | **Checkpoint intent first**: commit a step (kind `effect_intent`) describing the intended effect *before* calling the provider, then commit the result step. On resume, an intent with no result step means "outcome unknown" — surface it for an operator decision; do not auto-retry. |
+
+The durable adapter already handles the safe case (step committed → replayed
+from journal without re-executing). The remaining window is exactly
+effect-applied-but-not-committed, which only the host/provider can close
+with the policies above.
+
+## mTLS client certificates
+
+Set `ENGINE_TLS_CLIENT_CA` (PEM CA bundle) together with `ENGINE_TLS_CERT` /
+`ENGINE_TLS_KEY` and the server requires client certificates chaining to
+that CA at handshake time: no certificate or a certificate from another CA
+fails the connection before any HTTP request is served. Bearer-token,
+tenant, and worker-signature checks still apply on top. Issue per-tenant
+client certificates from the deployment's CA; rotate by adding the new CA
+to the bundle and redeploying.
+
+## Known gaps
+- Cloud KMS-backed key loading is not implemented; keys come from env config (see Payload protection).
 - Redaction is best-effort; the runtime must not emit secrets.

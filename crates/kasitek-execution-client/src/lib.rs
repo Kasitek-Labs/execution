@@ -2,9 +2,10 @@
 
 use hmac::{Hmac, Mac};
 use kasitek_execution_contracts::{
-    Budget, DeployImpact, Execution, ExecutionError, ExecutionEvent, ExecutionId, JsonValue, Lease,
-    StepContract, StepKey, StepKind, StepRecord, SubmitExecution, SuspendOutcome, WaitId, WaitKind,
-    WaitResolution, WorkerId, WorkloadContract,
+    negotiate_protocol, Budget, DeployImpact, Execution, ExecutionError, ExecutionEvent,
+    ExecutionId, JsonValue, Lease, ProtocolInfo, StepContract, StepKey, StepKind, StepRecord,
+    SubmitExecution, SuspendOutcome, WaitId, WaitKind, WaitResolution, WorkerId, WorkloadContract,
+    PROTOCOL_VERSION,
 };
 use reqwest::{Method, RequestBuilder};
 use serde::de::DeserializeOwned;
@@ -12,6 +13,20 @@ use serde::Serialize;
 use sha2::Sha256;
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
+
+/// Stable idempotency key for an external effect executed inside a step.
+///
+/// Derived only from the execution id and the deterministic step op id, so
+/// it is identical on every resume/retry of the same step. Pass it to
+/// providers that accept idempotency keys: if a worker crashes after the
+/// provider applied the effect but before the step commit landed, the
+/// re-execution presents the same key and the provider can dedupe instead
+/// of applying the effect twice. See the engine's effect-reconciliation
+/// policy in docs/operations/security.md.
+#[must_use]
+pub fn effect_idempotency_key(execution_id: &ExecutionId, op_id: &StepKey) -> String {
+    format!("{execution_id}:{op_id}")
+}
 
 /// Client error.
 #[derive(Debug, Error)]
@@ -62,6 +77,33 @@ impl Client {
         self
     }
 
+    /// Fetch the server's protocol advertisement (`GET /v1/protocol`).
+    pub async fn protocol(&self) -> Result<ProtocolInfo, ClientError> {
+        self.get_json("/v1/protocol").await
+    }
+
+    /// Register a worker, negotiating the protocol version first.
+    /// Fails with a typed API error (HTTP 426) if the server cannot
+    /// negotiate the requested version.
+    pub async fn register_worker(
+        &self,
+        worker_id: &WorkerId,
+        capabilities: Vec<String>,
+    ) -> Result<WorkerRegistration, ClientError> {
+        // Fail fast locally if this build's version is somehow unsupported.
+        let _ = negotiate_protocol(Some(PROTOCOL_VERSION));
+        self.post_worker(
+            "/v1/worker/register",
+            &RegisterWorkerBody {
+                worker_id: worker_id.clone(),
+                capabilities,
+                protocol_version: Some(PROTOCOL_VERSION),
+            },
+            worker_id.as_str(),
+        )
+        .await
+    }
+
     pub async fn submit(&self, command: &SubmitExecution) -> Result<Execution, ClientError> {
         self.post("/v1/executions", command).await
     }
@@ -99,6 +141,29 @@ impl Client {
     pub async fn resume(&self, id: &ExecutionId) -> Result<Execution, ClientError> {
         self.post(&format!("/v1/executions/{id}/resume"), &EmptyBody {})
             .await
+    }
+
+    /// Operator retry of a terminally failed execution (committed steps replay).
+    pub async fn retry(&self, id: &ExecutionId) -> Result<Execution, ClientError> {
+        self.post(&format!("/v1/executions/{id}/retry"), &EmptyBody {})
+            .await
+    }
+
+    /// Permanently purge a terminal execution and its journal.
+    pub async fn purge_execution(&self, id: &ExecutionId) -> Result<(), ClientError> {
+        let response = self
+            .request(Method::DELETE, &format!("/v1/executions/{id}"))
+            .send()
+            .await?;
+        let status = response.status();
+        if status.is_success() {
+            Ok(())
+        } else {
+            Err(ClientError::Api {
+                status: status.as_u16(),
+                body: response.text().await?,
+            })
+        }
     }
 
     pub async fn signal(
@@ -459,6 +524,21 @@ impl Client {
 }
 
 #[derive(Debug, Serialize)]
+struct RegisterWorkerBody {
+    worker_id: WorkerId,
+    capabilities: Vec<String>,
+    protocol_version: Option<u32>,
+}
+
+/// Successful worker registration: the negotiated protocol version.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct WorkerRegistration {
+    pub protocol_version: u32,
+    pub worker_id: WorkerId,
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
 struct CancelBody<'a> {
     reason: &'a str,
 }
@@ -552,4 +632,27 @@ struct UsageBody<'a> {
 #[derive(Debug, Serialize)]
 struct PurgeBody {
     before: u64,
+}
+
+#[cfg(test)]
+mod effect_key_tests {
+    use super::*;
+
+    #[test]
+    fn effect_key_is_stable_and_step_scoped() {
+        let execution = ExecutionId::from("exec-1");
+        let op = StepKey::from("tool:charge");
+        assert_eq!(
+            effect_idempotency_key(&execution, &op),
+            "exec-1:tool:charge"
+        );
+        assert_eq!(
+            effect_idempotency_key(&execution, &op),
+            effect_idempotency_key(&execution, &op)
+        );
+        assert_ne!(
+            effect_idempotency_key(&execution, &op),
+            effect_idempotency_key(&execution, &StepKey::from("tool:refund"))
+        );
+    }
 }

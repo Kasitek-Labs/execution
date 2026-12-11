@@ -7,9 +7,16 @@
 //! - `ENGINE_TENANT_ID` (default `default`; required as `x-tenant-id`)
 //! - `ENGINE_WORKER_SECRET` (optional; enables signed worker requests)
 //! - `ENGINE_TENANT_KEY` (optional; 32-byte hex key for journal encryption)
+//! - `ENGINE_TENANT_KEYS` (optional; keyring `kid:hex,kid:hex` — takes
+//!   precedence over `ENGINE_TENANT_KEY`; see docs/operations/security.md
+//!   for the rotation procedure)
+//! - `ENGINE_TENANT_ACTIVE_KEY_ID` (optional; required when the keyring
+//!   has multiple keys)
 //! - `ENGINE_REDACT_PATTERNS` (optional; comma-separated extra regexes)
 //! - `ENGINE_RATE_LIMIT_PER_MINUTE` (default `600`; `0` disables the limit)
 //! - `ENGINE_TLS_CERT` / `ENGINE_TLS_KEY` (optional; enable TLS)
+//! - `ENGINE_TLS_CLIENT_CA` (optional; with cert/key, require client
+//!   certificates chaining to this CA — mTLS)
 //! - `OTEL_EXPORTER_OTLP_ENDPOINT` (optional; enable OTLP trace export)
 
 use kasitek_execution_core::{Engine, SystemClock};
@@ -28,6 +35,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tenant_id = std::env::var("ENGINE_TENANT_ID").unwrap_or_else(|_| "default".to_owned());
     let worker_secret = std::env::var("ENGINE_WORKER_SECRET").ok();
     let tenant_key = std::env::var("ENGINE_TENANT_KEY").ok();
+    let tenant_keys = std::env::var("ENGINE_TENANT_KEYS").ok();
+    let tenant_active_key_id = std::env::var("ENGINE_TENANT_ACTIVE_KEY_ID").ok();
     let rate_limit_per_minute = std::env::var("ENGINE_RATE_LIMIT_PER_MINUTE")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -61,6 +70,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tenant_id,
             worker_secret,
             tenant_key,
+            tenant_keys,
+            tenant_active_key_id,
             redact_patterns,
             rate_limit_per_minute,
         },
@@ -68,15 +79,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("kasitek-execution-server listening on {addr}");
 
     let address: SocketAddr = addr.parse()?;
-    match (
-        std::env::var("ENGINE_TLS_CERT"),
-        std::env::var("ENGINE_TLS_KEY"),
-    ) {
-        (Ok(cert), Ok(key)) => {
+    let tls_cert = std::env::var("ENGINE_TLS_CERT").ok();
+    let tls_key = std::env::var("ENGINE_TLS_KEY").ok();
+    let tls_client_ca = std::env::var("ENGINE_TLS_CLIENT_CA").ok();
+    match (&tls_cert, &tls_key, &tls_client_ca) {
+        (Some(cert), Some(key), Some(client_ca)) => {
+            let config = kasitek_execution_server::mtls_rustls_config(
+                &std::fs::read(cert)?,
+                &std::fs::read(key)?,
+                &std::fs::read(client_ca)?,
+            )?;
+            eprintln!("kasitek-execution-server listening on {addr} (mTLS, client CA enforced)");
+            axum_server::bind_rustls(address, config)
+                .serve(app(state).into_make_service())
+                .await?;
+        }
+        (Some(cert), Some(key), None) => {
             let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(cert, key).await?;
             axum_server::bind_rustls(address, config)
                 .serve(app(state).into_make_service())
                 .await?;
+        }
+        (_, _, Some(_)) => {
+            return Err("ENGINE_TLS_CLIENT_CA requires ENGINE_TLS_CERT and ENGINE_TLS_KEY".into());
         }
         _ => serve_addr(&addr, state).await?,
     }

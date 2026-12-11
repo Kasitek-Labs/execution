@@ -153,6 +153,7 @@ async fn http_approval_wait_round_trip() {
             &WaitKind::Approval {
                 request: json!({ "tool": "charge" }),
                 reminder_at: None,
+                escalate_at: None,
                 escalation_target: None,
             },
         )
@@ -600,5 +601,141 @@ async fn batch_commit_registration_and_protocol_trace() {
         .expect("event text");
     assert_eq!(events.matches("\"type\":\"leased\"").count(), 1);
     assert_eq!(events.matches("\"type\":\"step_committed\"").count(), 2);
+    handle.abort();
+}
+
+#[tokio::test]
+async fn protocol_advertisement_and_registration_negotiation() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+
+    let info = client.protocol().await.expect("protocol info");
+    assert_eq!(info.supported_versions, vec![1]);
+    assert_eq!(info.preferred_version, 1);
+    assert_eq!(info.minimum_supported_version, 1);
+
+    // Rust client registration negotiates the current version.
+    let registration = client
+        .register_worker(
+            &WorkerId::from("worker-negotiate"),
+            vec!["echo".to_string()],
+        )
+        .await
+        .expect("register_worker");
+    assert_eq!(registration.protocol_version, 1);
+    assert_eq!(registration.worker_id.as_str(), "worker-negotiate");
+
+    let http = reqwest::Client::new();
+    let authed = |req: reqwest::RequestBuilder| {
+        req.header("authorization", "Bearer test-token")
+            .header("x-tenant-id", "test-tenant")
+            .header("content-type", "application/json")
+    };
+
+    // Legacy registration without a version assumes current.
+    let legacy = authed(http.post(format!("{base_url}/v1/worker/register")))
+        .json(&json!({ "worker_id": "worker-legacy", "capabilities": [] }))
+        .send()
+        .await
+        .expect("legacy register");
+    assert_eq!(legacy.status(), 200);
+    let legacy_body: serde_json::Value = legacy.json().await.expect("legacy body");
+    assert_eq!(legacy_body["protocol_version"], 1);
+
+    // Future version is rejected with a typed mismatch error.
+    let future = authed(http.post(format!("{base_url}/v1/worker/register")))
+        .json(&json!({
+            "worker_id": "worker-future",
+            "capabilities": [],
+            "protocol_version": 999
+        }))
+        .send()
+        .await
+        .expect("future register");
+    assert_eq!(future.status(), 426);
+    let future_text = future.text().await.expect("future body");
+    assert!(
+        future_text.contains("PROTOCOL_MISMATCH"),
+        "expected PROTOCOL_MISMATCH in: {future_text}"
+    );
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn operator_retry_and_purge_lifecycle() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+
+    let execution_id = ExecutionId::from("exec-retry-purge");
+    client
+        .submit(&submit("exec-retry-purge"))
+        .await
+        .expect("submit");
+    let lease = client
+        .lease(&WorkerId::from("worker-1"), 30_000)
+        .await
+        .expect("lease")
+        .expect("work");
+
+    // Terminal failure (non-retryable error), then operator retry.
+    let failed = client
+        .fail(
+            &lease,
+            &kasitek_execution_contracts::ExecutionError::terminal(
+                "BOOM",
+                "terminal operator test failure",
+            ),
+        )
+        .await
+        .expect("fail");
+    assert_eq!(
+        failed.status,
+        kasitek_execution_contracts::ExecutionStatus::Failed
+    );
+
+    let retried = client.retry(&execution_id).await.expect("retry");
+    assert_eq!(
+        retried.status,
+        kasitek_execution_contracts::ExecutionStatus::Ready
+    );
+
+    // Purge is rejected while non-terminal.
+    let purge_err = client.purge_execution(&execution_id).await;
+    assert!(purge_err.is_err(), "purge of ready execution must fail");
+
+    // Lease again (new attempt), commit and complete.
+    let lease2 = client
+        .lease(&WorkerId::from("worker-2"), 30_000)
+        .await
+        .expect("lease2")
+        .expect("work2");
+    assert_ne!(lease2.attempt_id, lease.attempt_id);
+    client
+        .commit(
+            &lease2,
+            &StepKey::from("step-after-retry"),
+            &StepKind::from("task"),
+            &json!({}),
+            &json!({ "ok": true }),
+        )
+        .await
+        .expect("commit after retry");
+    let completed = client
+        .complete(&lease2, &json!({ "done": true }))
+        .await
+        .expect("complete");
+    assert_eq!(
+        completed.status,
+        kasitek_execution_contracts::ExecutionStatus::Completed
+    );
+
+    // Terminal purge removes the execution entirely.
+    client
+        .purge_execution(&execution_id)
+        .await
+        .expect("purge terminal");
+    assert!(client.get(&execution_id).await.is_err());
+
     handle.abort();
 }

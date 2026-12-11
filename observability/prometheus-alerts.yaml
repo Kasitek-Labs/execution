@@ -1,0 +1,36 @@
+# Alert rules for KasiTek Execution. Load with Prometheus rule_files.
+# Metrics source: GET /metrics on the engine server (process counters,
+# no labels — see observability/README.md for scrape config).
+groups:
+  - name: kasitek-execution
+    rules:
+      - alert: EngineDown
+        expr: up{job="kasitek-execution"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "KasiTek Execution is down ({{ $labels.instance }})"
+          runbook: "docs/operations/runbooks.md#rb-001--engine-down"
+
+      - alert: LeaseStarvationSuspected
+        expr: |
+          rate(engine_leases_total[10m]) == 0
+          and rate(engine_executions_total[10m]) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Executions are being submitted but no worker leases granted"
+          runbook: "docs/operations/runbooks.md#rb-003--lease-starvation"
+
+      - alert: NoStepsCommitted
+        expr: |
+          rate(engine_steps_total[15m]) == 0
+          and rate(engine_executions_total[15m]) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Executions submitted but no steps committed for 30m"
+          runbook: "docs/operations/runbooks.md#rb-003--lease-starvation"

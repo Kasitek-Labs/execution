@@ -14,7 +14,10 @@ use kasitek_execution_contracts::{
 use regex::Regex;
 use serde_json::{json, Map};
 
-const ENVELOPE_VERSION: &str = "v1";
+const ENVELOPE_VERSION_V1: &str = "v1";
+const ENVELOPE_VERSION_V2: &str = "v2";
+/// Key id used for envelopes written before keyrings existed.
+const LEGACY_KID: &str = "legacy";
 const DEFAULT_PATTERNS: &[&str] = &[
     r"(?i)bearer\s+[a-z0-9._\-]{8,}",
     r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}",
@@ -22,9 +25,17 @@ const DEFAULT_PATTERNS: &[&str] = &[
 ];
 
 /// Payload redaction and optional envelope encryption.
+///
+/// Keys live in a small keyring keyed by kid. New writes use the active
+/// kid and the v2 envelope (`{"$encrypted":"v2","kid":...,...}`); legacy
+/// v1 envelopes (no kid) decrypt with the `legacy` key, or the sole key
+/// when the ring has exactly one entry. Rotation: deploy with
+/// old+new keys (old active), then switch the active kid, then remove
+/// the old key once no legacy envelopes remain.
 #[derive(Clone)]
 pub struct PayloadCodec {
-    key: Option<[u8; 32]>,
+    keys: std::collections::BTreeMap<String, [u8; 32]>,
+    active_kid: Option<String>,
     redactions: Vec<Regex>,
 }
 
@@ -32,7 +43,9 @@ impl std::fmt::Debug for PayloadCodec {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("PayloadCodec")
-            .field("encrypted", &self.key.is_some())
+            .field("encrypted", &self.active_kid.is_some())
+            .field("active_kid", &self.active_kid)
+            .field("key_count", &self.keys.len())
             .field("redactions", &self.redactions.len())
             .finish()
     }
@@ -41,7 +54,8 @@ impl std::fmt::Debug for PayloadCodec {
 impl Default for PayloadCodec {
     fn default() -> Self {
         Self {
-            key: None,
+            keys: std::collections::BTreeMap::new(),
+            active_kid: None,
             redactions: DEFAULT_PATTERNS
                 .iter()
                 .filter_map(|pattern| Regex::new(pattern).ok())
@@ -51,17 +65,103 @@ impl Default for PayloadCodec {
 }
 
 impl PayloadCodec {
+    fn decode_key(kid: &str, value: &str) -> Result<[u8; 32], EngineError> {
+        let bytes = hex::decode(value.trim()).map_err(|error| {
+            EngineError::Validation(format!("invalid tenant key hex for {kid}: {error}"))
+        })?;
+        bytes.try_into().map_err(|_| {
+            EngineError::Validation(format!("tenant key {kid} must be 32 bytes (64 hex chars)"))
+        })
+    }
+
+    fn validate_kid(kid: &str) -> Result<(), EngineError> {
+        if kid.is_empty()
+            || !kid
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(EngineError::Validation(format!(
+                "invalid payload key id {kid:?} (use [A-Za-z0-9_-]+)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Build a codec from a `kid:hex,kid:hex` keyring spec.
+    ///
+    /// `active_kid` selects the encrypting key; it must be present in the
+    /// spec. When omitted, a single-entry ring uses that entry, otherwise
+    /// the caller must name the active kid explicitly.
+    pub fn with_keyring(
+        spec: &str,
+        active_kid: Option<&str>,
+        patterns: &[String],
+    ) -> Result<Self, EngineError> {
+        let mut keys = std::collections::BTreeMap::new();
+        for entry in spec.split(',') {
+            let entry = entry.trim();
+            if entry.is_empty() {
+                continue;
+            }
+            let (kid, hex_key) = entry.split_once(':').ok_or_else(|| {
+                EngineError::Validation(format!("payload keyring entry {entry:?} must be kid:hex"))
+            })?;
+            let kid = kid.trim();
+            Self::validate_kid(kid)?;
+            if keys
+                .insert(kid.to_owned(), Self::decode_key(kid, hex_key)?)
+                .is_some()
+            {
+                return Err(EngineError::Validation(format!(
+                    "duplicate payload key id {kid}"
+                )));
+            }
+        }
+        if keys.is_empty() {
+            return Err(EngineError::Validation(
+                "payload keyring spec contains no keys".into(),
+            ));
+        }
+        let active = match active_kid {
+            Some(kid) => {
+                if !keys.contains_key(kid) {
+                    return Err(EngineError::Validation(format!(
+                        "active payload key id {kid} not in keyring"
+                    )));
+                }
+                kid.to_owned()
+            }
+            None if keys.len() == 1 => keys.keys().next().expect("one key").clone(),
+            None => {
+                return Err(EngineError::Validation(
+                    "payload keyring with multiple keys requires an active key id".into(),
+                ));
+            }
+        };
+        let mut redactions = Vec::new();
+        for pattern in DEFAULT_PATTERNS {
+            redactions.push(Regex::new(pattern).map_err(|error| {
+                EngineError::Validation(format!("invalid default redaction pattern: {error}"))
+            })?);
+        }
+        for pattern in patterns {
+            if pattern.trim().is_empty() {
+                continue;
+            }
+            redactions.push(Regex::new(pattern).map_err(|error| {
+                EngineError::Validation(format!("invalid redaction pattern: {error}"))
+            })?);
+        }
+        Ok(Self {
+            keys,
+            active_kid: Some(active),
+            redactions,
+        })
+    }
+
     pub fn new(key_hex: Option<&str>, patterns: &[String]) -> Result<Self, EngineError> {
         let key = match key_hex {
-            Some(value) if !value.trim().is_empty() => {
-                let bytes = hex::decode(value.trim()).map_err(|error| {
-                    EngineError::Validation(format!("invalid tenant key hex: {error}"))
-                })?;
-                let bytes: [u8; 32] = bytes.try_into().map_err(|_| {
-                    EngineError::Validation("tenant key must be 32 bytes (64 hex chars)".into())
-                })?;
-                Some(bytes)
-            }
+            Some(value) if !value.trim().is_empty() => Some(Self::decode_key(LEGACY_KID, value)?),
             _ => None,
         };
         let mut redactions = Vec::new();
@@ -78,18 +178,27 @@ impl PayloadCodec {
                 EngineError::Validation(format!("invalid redaction pattern: {error}"))
             })?);
         }
-        Ok(Self { key, redactions })
+        let mut keys = std::collections::BTreeMap::new();
+        let active_kid = key.map(|bytes| {
+            keys.insert(LEGACY_KID.to_owned(), bytes);
+            LEGACY_KID.to_owned()
+        });
+        Ok(Self {
+            keys,
+            active_kid,
+            redactions,
+        })
     }
 
     #[must_use]
     pub fn encrypted(&self) -> bool {
-        self.key.is_some()
+        self.active_kid.is_some()
     }
 
     /// Redact strings and, when configured, encrypt the whole JSON value.
     pub fn protect(&self, value: JsonValue) -> Result<JsonValue, EngineError> {
         let redacted = self.redact(value);
-        if self.key.is_none() || is_envelope(&redacted) {
+        if self.active_kid.is_none() || is_envelope(&redacted) {
             return Ok(redacted);
         }
         self.encrypt(redacted)
@@ -100,12 +209,30 @@ impl PayloadCodec {
         if !is_envelope(&value) {
             return Ok(value);
         }
-        let Some(key) = self.key else {
-            return Ok(value);
-        };
-        let object = value
+        let object_for_kid = value
             .as_object()
             .ok_or_else(|| EngineError::Store("encrypted payload is not an object".into()))?;
+        let kid = object_for_kid.get("kid").and_then(JsonValue::as_str);
+        let key = match kid {
+            Some(kid) => self
+                .keys
+                .get(kid)
+                .ok_or_else(|| EngineError::Store(format!("unknown payload key id {kid}")))?,
+            None => self
+                .keys
+                .get(LEGACY_KID)
+                .or_else(|| {
+                    if self.keys.len() == 1 {
+                        self.keys.values().next()
+                    } else {
+                        None
+                    }
+                })
+                .ok_or_else(|| {
+                    EngineError::Store("no key available to decrypt legacy payload".into())
+                })?,
+        };
+        let object = object_for_kid;
         let nonce = object
             .get("nonce")
             .and_then(JsonValue::as_str)
@@ -120,7 +247,7 @@ impl PayloadCodec {
         let ciphertext = STANDARD
             .decode(ciphertext)
             .map_err(|error| EngineError::Store(error.to_string()))?;
-        let cipher = Aes256Gcm::new_from_slice(&key)
+        let cipher = Aes256Gcm::new_from_slice(key)
             .map_err(|error| EngineError::Store(error.to_string()))?;
         let plaintext = cipher
             .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext.as_ref())
@@ -228,19 +355,24 @@ impl PayloadCodec {
     }
 
     fn encrypt(&self, value: JsonValue) -> Result<JsonValue, EngineError> {
-        let Some(key) = self.key else {
+        let Some(active_kid) = self.active_kid.as_deref() else {
             return Ok(value);
         };
+        let key = self
+            .keys
+            .get(active_kid)
+            .ok_or_else(|| EngineError::Store("active payload key missing".into()))?;
         let plaintext =
             serde_json::to_vec(&value).map_err(|error| EngineError::Store(error.to_string()))?;
-        let cipher = Aes256Gcm::new_from_slice(&key)
+        let cipher = Aes256Gcm::new_from_slice(key)
             .map_err(|error| EngineError::Store(error.to_string()))?;
         let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
         let ciphertext = cipher
             .encrypt(&nonce, plaintext.as_ref())
             .map_err(|_| EngineError::Store("payload encryption failed".into()))?;
         Ok(json!({
-            "$encrypted": ENVELOPE_VERSION,
+            "$encrypted": ENVELOPE_VERSION_V2,
+            "kid": active_kid,
             "nonce": STANDARD.encode(nonce),
             "ciphertext": STANDARD.encode(ciphertext),
         }))
@@ -252,7 +384,12 @@ fn is_envelope(value: &JsonValue) -> bool {
         .as_object()
         .and_then(|object| object.get("$encrypted"))
         .and_then(JsonValue::as_str)
-        == Some(ENVELOPE_VERSION)
+        == Some(ENVELOPE_VERSION_V1)
+        || value
+            .as_object()
+            .and_then(|object| object.get("$encrypted"))
+            .and_then(JsonValue::as_str)
+            == Some(ENVELOPE_VERSION_V2)
 }
 
 #[cfg(test)]
@@ -266,7 +403,8 @@ mod tests {
         let protected = codec
             .protect(json!({ "email": "person@example.com", "value": 7 }))
             .expect("protect");
-        assert_eq!(protected["$encrypted"], "v1");
+        assert_eq!(protected["$encrypted"], "v2");
+        assert_eq!(protected["kid"], "legacy");
         assert!(protected.get("ciphertext").is_some());
         let revealed = codec.reveal(protected).expect("reveal");
         assert_eq!(revealed["email"], "[REDACTED]");
@@ -281,5 +419,36 @@ mod tests {
             .expect("protect");
         assert!(protected.get("$encrypted").is_none());
         assert_eq!(protected["token"], "[REDACTED]");
+    }
+
+    #[test]
+    fn keyring_rotation_keeps_old_payloads_readable() {
+        let old_key = "11".repeat(32);
+        let new_key = "22".repeat(32);
+        let old_codec = PayloadCodec::new(Some(&old_key), &[]).expect("old codec");
+        let legacy_envelope = old_codec
+            .protect(json!({ "secret": "rotate-me" }))
+            .expect("protect legacy");
+
+        // Rotated codec: both keys present, new key active.
+        let spec = format!("legacy:{old_key},k2:{new_key}");
+        let rotated = PayloadCodec::with_keyring(&spec, Some("k2"), &[]).expect("rotated codec");
+        let revealed = rotated.reveal(legacy_envelope).expect("reveal legacy");
+        assert_eq!(revealed["secret"], "rotate-me");
+
+        let new_envelope = rotated
+            .protect(json!({ "secret": "fresh" }))
+            .expect("protect new");
+        assert_eq!(new_envelope["$encrypted"], "v2");
+        assert_eq!(new_envelope["kid"], "k2");
+        assert_eq!(
+            rotated.reveal(new_envelope.clone()).expect("reveal new")["secret"],
+            "fresh"
+        );
+
+        // Unknown kid fails rather than guessing a key.
+        let mut tampered = new_envelope;
+        tampered["kid"] = json!("nope");
+        assert!(rotated.reveal(tampered).is_err());
     }
 }

@@ -100,6 +100,7 @@ async fn approval_wait_releases_the_worker_and_resumes() {
             WaitKind::Approval {
                 request: json!({ "tool": "charge" }),
                 reminder_at: None,
+                escalate_at: None,
                 escalation_target: None,
             },
         )

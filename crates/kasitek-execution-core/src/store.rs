@@ -16,13 +16,13 @@ use std::collections::BTreeMap;
 #[async_trait]
 pub trait Store: Send {
     async fn insert(
-        &mut self,
+        &self,
         execution: Execution,
         events: Vec<ExecutionEvent>,
     ) -> Result<(), EngineError>;
     async fn get(&self, id: &ExecutionId) -> Result<Option<Execution>, EngineError>;
     async fn update<F, T>(
-        &mut self,
+        &self,
         id: &ExecutionId,
         update: F,
     ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
@@ -32,12 +32,14 @@ pub trait Store: Send {
     async fn find_by_idempotency(&self, key: &str) -> Result<Option<ExecutionId>, EngineError>;
     async fn list(&self) -> Result<Vec<Execution>, EngineError>;
     async fn claim_next(
-        &mut self,
+        &self,
         worker: &WorkerId,
         now: Timestamp,
         lease_ms: u64,
     ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError>;
-    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError>;
+    async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError>;
+    /// Remove an execution and all of its dependent rows/records.
+    async fn delete(&self, id: &ExecutionId) -> Result<(), EngineError>;
     async fn get_contract(
         &self,
         workload: &str,
@@ -47,10 +49,17 @@ pub trait Store: Send {
 
 /// In-memory store used by unit tests, simulation, and the CLI's ephemeral mode.
 #[derive(Debug, Default)]
-pub struct InMemoryStore {
+struct InMemoryInner {
     executions: BTreeMap<ExecutionId, Execution>,
     idempotency: BTreeMap<String, ExecutionId>,
     contracts: BTreeMap<(String, String), WorkloadContract>,
+}
+
+/// In-memory store used by unit tests, simulation, and the CLI's ephemeral mode.
+/// Interior mutability lets one store be shared across engine replicas/tasks.
+#[derive(Debug, Default)]
+pub struct InMemoryStore {
+    inner: std::sync::Mutex<InMemoryInner>,
 }
 
 impl InMemoryStore {
@@ -59,47 +68,53 @@ impl InMemoryStore {
         Self::default()
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, InMemoryInner> {
+        self.inner.lock().expect("in-memory store lock poisoned")
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
-        self.executions.len()
+        self.lock().executions.len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.executions.is_empty()
+        self.lock().executions.is_empty()
     }
 }
 
 #[async_trait]
 impl Store for InMemoryStore {
     async fn insert(
-        &mut self,
+        &self,
         execution: Execution,
         _events: Vec<ExecutionEvent>,
     ) -> Result<(), EngineError> {
-        if self.executions.contains_key(&execution.id) {
+        let mut inner = self.lock();
+        if inner.executions.contains_key(&execution.id) {
             return Err(EngineError::Conflict(format!(
                 "execution {} already exists",
                 execution.id
             )));
         }
         if let Some(key) = execution.idempotency_key.as_deref() {
-            if self.idempotency.contains_key(key) {
+            if inner.idempotency.contains_key(key) {
                 return Err(EngineError::IdempotencyConflict);
             }
-            self.idempotency
+            inner
+                .idempotency
                 .insert(key.to_owned(), execution.id.clone());
         }
-        self.executions.insert(execution.id.clone(), execution);
+        inner.executions.insert(execution.id.clone(), execution);
         Ok(())
     }
 
     async fn get(&self, id: &ExecutionId) -> Result<Option<Execution>, EngineError> {
-        Ok(self.executions.get(id).cloned())
+        Ok(self.lock().executions.get(id).cloned())
     }
 
     async fn update<F, T>(
-        &mut self,
+        &self,
         id: &ExecutionId,
         update: F,
     ) -> Result<(T, Vec<ExecutionEvent>), EngineError>
@@ -107,7 +122,8 @@ impl Store for InMemoryStore {
         F: FnOnce(&mut Execution) -> Result<(T, Vec<ExecutionEvent>), EngineError> + Send,
         T: Send,
     {
-        let execution = self
+        let mut inner = self.lock();
+        let execution = inner
             .executions
             .get_mut(id)
             .ok_or_else(|| EngineError::NotFound(id.to_string()))?;
@@ -115,31 +131,33 @@ impl Store for InMemoryStore {
     }
 
     async fn find_by_idempotency(&self, key: &str) -> Result<Option<ExecutionId>, EngineError> {
-        Ok(self.idempotency.get(key).cloned())
+        Ok(self.lock().idempotency.get(key).cloned())
     }
 
     async fn list(&self) -> Result<Vec<Execution>, EngineError> {
-        Ok(self.executions.values().cloned().collect())
+        Ok(self.lock().executions.values().cloned().collect())
     }
 
     async fn claim_next(
-        &mut self,
+        &self,
         worker: &WorkerId,
         now: Timestamp,
         lease_ms: u64,
     ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError> {
-        let mut candidates: Vec<ExecutionId> = self
+        let mut inner = self.lock();
+        let mut candidates: Vec<ExecutionId> = inner
             .executions
             .values()
             .filter(|execution| execution.status == ExecutionStatus::Ready && !execution.paused)
             .map(|execution| execution.id.clone())
             .collect();
         candidates.sort_by(|left, right| {
-            self.executions
+            inner
+                .executions
                 .get(left)
                 .map(|execution| (execution.created_at, execution.id.clone()))
                 .cmp(
-                    &self
+                    &inner
                         .executions
                         .get(right)
                         .map(|execution| (execution.created_at, execution.id.clone())),
@@ -147,7 +165,7 @@ impl Store for InMemoryStore {
         });
 
         for id in candidates {
-            let Some(execution) = self.executions.get_mut(&id) else {
+            let Some(execution) = inner.executions.get_mut(&id) else {
                 continue;
             };
             match execution.lease(worker.clone(), now, lease_ms) {
@@ -169,8 +187,15 @@ impl Store for InMemoryStore {
         Ok(None)
     }
 
-    async fn put_contract(&mut self, contract: WorkloadContract) -> Result<(), EngineError> {
-        self.contracts.insert(
+    async fn delete(&self, id: &ExecutionId) -> Result<(), EngineError> {
+        let mut inner = self.lock();
+        inner.executions.remove(id);
+        inner.idempotency.retain(|_, v| v != id);
+        Ok(())
+    }
+
+    async fn put_contract(&self, contract: WorkloadContract) -> Result<(), EngineError> {
+        self.lock().contracts.insert(
             (contract.workload.clone(), contract.version.clone()),
             contract,
         );
@@ -183,6 +208,7 @@ impl Store for InMemoryStore {
         version: &str,
     ) -> Result<Option<WorkloadContract>, EngineError> {
         Ok(self
+            .lock()
             .contracts
             .get(&(workload.to_owned(), version.to_owned()))
             .cloned())
