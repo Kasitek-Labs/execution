@@ -1,0 +1,82 @@
+{{- if .Values.postgres.enabled }}
+{{- if not .Values.postgres.existingSecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "execution.postgresSecretName" . }}
+  labels:
+    {{- include "execution.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  username: {{ .Values.postgres.username | quote }}
+  password: {{ required "postgres.enabled requires an existingSecret or values.postgres.password (prefer existingSecret)" .Values.postgres.password | quote }}
+  database: {{ .Values.postgres.database | quote }}
+---
+{{- end }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "execution.fullname" . }}-postgres
+  labels:
+    {{- include "execution.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: {{ include "execution.fullname" . }}-postgres
+  ports:
+    - port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "execution.fullname" . }}-postgres
+  labels:
+    {{- include "execution.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "execution.fullname" . }}-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "execution.fullname" . }}-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "execution.fullname" . }}-postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: {{ .Values.postgres.database | quote }}
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "execution.postgresSecretName" . }}
+                  key: username
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "execution.postgresSecretName" . }}
+                  key: password
+          readinessProbe:
+            exec:
+              command: ["pg_isready"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- with .Values.postgres.storageClass }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.postgres.size | quote }}
+{{- end }}

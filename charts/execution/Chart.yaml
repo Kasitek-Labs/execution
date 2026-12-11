@@ -1,0 +1,11 @@
+apiVersion: v2
+name: execution
+description: KasiTek Execution durable engine server (one tenant per deployment)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/Kasitek-Labs/execution
+sources:
+  - https://github.com/Kasitek-Labs/execution
+maintainers:
+  - name: KasiTek Labs

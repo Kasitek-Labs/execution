@@ -1,0 +1,74 @@
+# KasiTek Execution Helm values.
+# Hard-separated model: one chart release per tenant, with its own
+# PostgreSQL database (external or in-cluster), keys, and workers.
+# See docs/operations/deployment-blueprint.md.
+
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/kasitek-labs/execution
+  pullPolicy: IfNotPresent
+  tag: ""
+
+# Multi-replica deployments require PostgreSQL (SQLite serializes writers).
+replicaCount: 1
+
+service:
+  type: ClusterIP
+  port: 8080
+
+engine:
+  # ENGINE_ADDR inside the container (must match the Service port).
+  addr: "0.0.0.0:8080"
+  tenantId: "default"
+  logLevel: "info"
+  rateLimitPerMinute: 600
+
+# Secrets are referenced, never inlined: create them out-of-band, e.g.
+#   kubectl create secret generic engine-secrets \
+#     --from-literal=auth-token=... --from-literal=worker-secret=... \
+#     --from-literal=database-url=postgres://...
+secrets:
+  existingSecret: "engine-secrets"
+  authTokenKey: "auth-token"        # optional; omit key to disable bearer auth
+  workerSecretKey: "worker-secret"  # optional; enables signed worker requests
+  databaseUrlKey: "database-url"    # required when postgres.enabled=false
+  tenantKeyKey: "tenant-key"        # optional; 32-byte hex payload key
+  tenantKeysKey: "tenant-keys"      # optional; keyring kid:hex,...
+  tenantActiveKeyIdKey: "tenant-active-key-id" # optional; active kid
+
+postgres:
+  # External PostgreSQL (recommended value: true uses the in-cluster
+  # companion below for simple single-tenant installs).
+  enabled: false
+  # Used only when enabled=true (creates a StatefulSet + Service).
+  storageClass: ""
+  size: 5Gi
+  # Existing Secret with `username`/`password` keys, or empty to have the
+  # chart generate one from `password` below (dev only — prefer existingSecret).
+  existingSecret: ""
+  password: ""
+  database: "engine"
+  username: "engine"
+
+persistence:
+  # SQLite fallback when postgres.enabled=false and no DATABASE_URL secret
+  # key content is provided via secrets.databaseUrlKey. Requires a
+  # ReadWriteOnce volume; multi-replica is not supported on SQLite.
+  enabled: false
+  size: 5Gi
+  storageClass: ""
+
+resources: {}
+
+probes:
+  startup:
+    initialDelaySeconds: 2
+    periodSeconds: 2
+    failureThreshold: 30
+  readiness:
+    periodSeconds: 5
+  liveness:
+    initialDelaySeconds: 10
+    periodSeconds: 10
