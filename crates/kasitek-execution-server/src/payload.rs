@@ -4,7 +4,7 @@
 //! payload and, when a tenant key is configured, encrypts journal payloads
 //! before they reach the store. Reads decrypt at the API boundary.
 
-use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng};
+use aes_gcm::aead::{Aead, Generate, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -249,8 +249,10 @@ impl PayloadCodec {
             .map_err(|error| EngineError::Store(error.to_string()))?;
         let cipher = Aes256Gcm::new_from_slice(key)
             .map_err(|error| EngineError::Store(error.to_string()))?;
+        let nonce = Nonce::try_from(nonce_bytes.as_slice())
+            .map_err(|error| EngineError::Store(error.to_string()))?;
         let plaintext = cipher
-            .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext.as_ref())
+            .decrypt(&nonce, ciphertext.as_ref())
             .map_err(|_| EngineError::Store("payload decryption failed".into()))?;
         serde_json::from_slice(&plaintext).map_err(|error| EngineError::Store(error.to_string()))
     }
@@ -366,7 +368,7 @@ impl PayloadCodec {
             serde_json::to_vec(&value).map_err(|error| EngineError::Store(error.to_string()))?;
         let cipher = Aes256Gcm::new_from_slice(key)
             .map_err(|error| EngineError::Store(error.to_string()))?;
-        let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+        let nonce = Nonce::generate();
         let ciphertext = cipher
             .encrypt(&nonce, plaintext.as_ref())
             .map_err(|_| EngineError::Store("payload encryption failed".into()))?;

@@ -1,6 +1,6 @@
 //! Rust client for the execution engine HTTP API.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use kasitek_execution_contracts::{
     negotiate_protocol, Budget, DeployImpact, Execution, ExecutionError, ExecutionEvent,
     ExecutionId, JsonValue, Lease, ProtocolInfo, StepContract, StepKey, StepKind, StepRecord,
