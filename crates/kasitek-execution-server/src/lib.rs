@@ -1504,3 +1504,69 @@ struct PurgeRequest {
 struct PurgeResponse {
     purged: u64,
 }
+
+/// Build a rustls configuration that requires client certificates chaining
+/// to `client_ca_pem` (mTLS). The handshake fails for clients without a
+/// certificate or with one issued by a different CA.
+///
+/// Certificate identity (subject/SAN) is available to handlers via the
+/// TLS connection; authorization still applies the normal bearer-token,
+/// tenant, and worker-signature checks on top.
+pub fn mtls_rustls_config(
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    client_ca_pem: &[u8],
+) -> Result<axum_server::tls_rustls::RustlsConfig, std::io::Error> {
+    use std::io::{BufReader, Cursor};
+
+    fn io_err(message: impl Into<String>) -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
+    }
+
+    let certs: Vec<_> = rustls_pemfile::certs(&mut BufReader::new(Cursor::new(cert_pem)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| io_err(format!("invalid server certificate PEM: {e}")))?;
+    if certs.is_empty() {
+        return Err(io_err("server certificate PEM contains no certificates"));
+    }
+    let key = rustls_pemfile::private_key(&mut BufReader::new(Cursor::new(key_pem)))
+        .map_err(|e| io_err(format!("invalid private key PEM: {e}")))?
+        .ok_or_else(|| io_err("private key PEM contains no key"))?;
+
+    let mut roots = rustls::RootCertStore::empty();
+    let ca_certs: Vec<_> = rustls_pemfile::certs(&mut BufReader::new(Cursor::new(client_ca_pem)))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| io_err(format!("invalid client CA PEM: {e}")))?;
+    if ca_certs.is_empty() {
+        return Err(io_err("client CA PEM contains no certificates"));
+    }
+    let (added, _) = roots.add_parsable_certificates(ca_certs);
+    if added == 0 {
+        return Err(io_err("client CA PEM contains no usable certificates"));
+    }
+
+    let provider = match rustls::crypto::CryptoProvider::get_default() {
+        Some(provider) => provider.clone(),
+        None => {
+            let provider = rustls::crypto::aws_lc_rs::default_provider();
+            let _ = provider.clone().install_default();
+            std::sync::Arc::new(provider)
+        }
+    };
+
+    let verifier = rustls::server::WebPkiClientVerifier::builder(roots.into())
+        .build()
+        .map_err(|e| io_err(format!("invalid client CA store: {e}")))?;
+
+    let mut config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS12, &rustls::version::TLS13])
+        .map_err(|e| io_err(format!("unsupported TLS versions: {e}")))?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs, key)
+        .map_err(|e| io_err(format!("invalid server certificate/key: {e}")))?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+
+    Ok(axum_server::tls_rustls::RustlsConfig::from_config(
+        std::sync::Arc::new(config),
+    ))
+}

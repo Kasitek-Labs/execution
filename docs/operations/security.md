@@ -118,9 +118,16 @@ from journal without re-executing). The remaining window is exactly
 effect-applied-but-not-committed, which only the host/provider can close
 with the policies above.
 
-## Known gaps
+## mTLS client certificates
 
-- mTLS client certificates are terminated at the proxy; the Rust server enables
-  TLS but not client-CA verification.
+Set `ENGINE_TLS_CLIENT_CA` (PEM CA bundle) together with `ENGINE_TLS_CERT` /
+`ENGINE_TLS_KEY` and the server requires client certificates chaining to
+that CA at handshake time: no certificate or a certificate from another CA
+fails the connection before any HTTP request is served. Bearer-token,
+tenant, and worker-signature checks still apply on top. Issue per-tenant
+client certificates from the deployment's CA; rotate by adding the new CA
+to the bundle and redeploying.
+
+## Known gaps
 - Cloud KMS-backed key loading is not implemented; keys come from env config (see Payload protection).
 - Redaction is best-effort; the runtime must not emit secrets.
