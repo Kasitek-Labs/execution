@@ -20,11 +20,11 @@ async-trait.workspace = true
 axum = "0.7"
 axum-server = { version = "0.9", features = ["tls-rustls"] }
 tower = { version = "0.5", features = ["limit"] }
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 base64 = "0.23"
 regex = "1"
-hmac = "0.12"
-sha2 = "0.10"
+hmac = "0.13"
+sha2 = "0.11"
 hex = "0.4"
 subtle = "2"
 opentelemetry = "0.33"

@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use kasitek_execution_contracts::{
     negotiate_protocol, Budget, DeployImpact, EngineError, Execution, ExecutionError,
     ExecutionEvent, ExecutionId, JsonValue, Lease, ProtocolInfo, StepContract, StepInput, StepKey,
