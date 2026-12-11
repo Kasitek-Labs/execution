@@ -1517,24 +1517,23 @@ pub fn mtls_rustls_config(
     key_pem: &[u8],
     client_ca_pem: &[u8],
 ) -> Result<axum_server::tls_rustls::RustlsConfig, std::io::Error> {
-    use std::io::{BufReader, Cursor};
+    use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 
     fn io_err(message: impl Into<String>) -> std::io::Error {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into())
     }
 
-    let certs: Vec<_> = rustls_pemfile::certs(&mut BufReader::new(Cursor::new(cert_pem)))
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| io_err(format!("invalid server certificate PEM: {e}")))?;
     if certs.is_empty() {
         return Err(io_err("server certificate PEM contains no certificates"));
     }
-    let key = rustls_pemfile::private_key(&mut BufReader::new(Cursor::new(key_pem)))
-        .map_err(|e| io_err(format!("invalid private key PEM: {e}")))?
-        .ok_or_else(|| io_err("private key PEM contains no key"))?;
+    let key = PrivateKeyDer::from_pem_slice(key_pem)
+        .map_err(|e| io_err(format!("invalid private key PEM: {e}")))?;
 
     let mut roots = rustls::RootCertStore::empty();
-    let ca_certs: Vec<_> = rustls_pemfile::certs(&mut BufReader::new(Cursor::new(client_ca_pem)))
+    let ca_certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(client_ca_pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| io_err(format!("invalid client CA PEM: {e}")))?;
     if ca_certs.is_empty() {
