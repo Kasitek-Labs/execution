@@ -1,0 +1,121 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "execution.fullname" . }}
+  labels:
+    {{- include "execution.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "execution.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "execution.selectorLabels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: engine
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: ENGINE_ADDR
+              value: {{ .Values.engine.addr | quote }}
+            - name: ENGINE_TENANT_ID
+              value: {{ .Values.engine.tenantId | quote }}
+            - name: ENGINE_RATE_LIMIT_PER_MINUTE
+              value: {{ .Values.engine.rateLimitPerMinute | quote }}
+            - name: RUST_LOG
+              value: {{ .Values.engine.logLevel | quote }}
+            {{- if .Values.postgres.enabled }}
+            - name: ENGINE_PG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "execution.postgresSecretName" . }}
+                  key: username
+            - name: ENGINE_PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "execution.postgresSecretName" . }}
+                  key: password
+            # Kubelet expands $(VAR) from variables defined above.
+            - name: DATABASE_URL
+              value: "postgres://$(ENGINE_PG_USER):$(ENGINE_PG_PASSWORD)@{{ include "execution.fullname" . }}-postgres:5432/{{ .Values.postgres.database }}"
+            {{- else }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: {{ .Values.secrets.databaseUrlKey }}
+                  optional: true
+            {{- end }}
+            - name: ENGINE_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: {{ .Values.secrets.authTokenKey }}
+                  optional: true
+            - name: ENGINE_WORKER_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: {{ .Values.secrets.workerSecretKey }}
+                  optional: true
+            - name: ENGINE_TENANT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: {{ .Values.secrets.tenantKeyKey }}
+                  optional: true
+            - name: ENGINE_TENANT_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: {{ .Values.secrets.tenantKeysKey }}
+                  optional: true
+            - name: ENGINE_TENANT_ACTIVE_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret }}
+                  key: {{ .Values.secrets.tenantActiveKeyIdKey }}
+                  optional: true
+          {{- if and .Values.persistence.enabled (not .Values.postgres.enabled) }}
+            - name: ENGINE_DB
+              value: "/data/engine.sqlite"
+          {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: {{ .Values.probes.startup.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.startup.periodSeconds }}
+            failureThreshold: {{ .Values.probes.startup.failureThreshold }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if and .Values.persistence.enabled (not .Values.postgres.enabled) }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          {{- end }}
+      {{- if and .Values.persistence.enabled (not .Values.postgres.enabled) }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "execution.fullname" . }}-data
+      {{- end }}
