@@ -12,21 +12,24 @@ headers when `ENGINE_WORKER_SECRET` is set. Request and response bodies are JSON
 
 ## A. Per-step journey (shipped clients)
 
-```text
-host            server                         store
- |  POST /v1/executions ------------------------> insert Ready + events
- |<---------------------------- 200 execution
-worker
- |  POST /v1/worker/lease -----------------------> claim_next
- |<---------------------------- 200 lease | null
- |  GET  /v1/executions/:id/steps/:key ----------> read step
- |<---------------------------- 200 record | null
- |  POST /v1/worker/steps -----------------------> update step + event
- |<---------------------------- 200 step record
- |  POST /v1/worker/heartbeat -------------------> update expiry + event
- |<---------------------------- 200 lease
- |  POST /v1/worker/complete --------------------> update Completed + event
- |<---------------------------- 200 execution
+This worker leases a submitted job and runs one new step. If the journal
+already holds the result, the worker reuses it and skips the step.
+
+```mermaid
+sequenceDiagram
+    accTitle: A worker completes a one-step job
+    accDescr: The worker obtains a lease, checks for a saved result, runs the missing step, commits its output and completes the job under the same lease.
+    participant W as Worker
+    participant S as Execution server
+    W->>S: Request work
+    S-->>W: Lease and fencing token
+    W->>S: Look up step by key
+    S-->>W: No saved result
+    Note over W: Run the step
+    W->>S: Commit step output
+    S-->>W: Step recorded
+    W->>S: Complete job
+    S-->>W: Completed
 ```
 
 The exact calls:

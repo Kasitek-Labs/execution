@@ -4,6 +4,21 @@ A durable execution engine for long-running workloads. Workers take time-bounded
 
 It is written in Rust. One server process with SQLite is the default local setup; PostgreSQL backs production deployments that need concurrent writers or several server replicas.
 
+## System architecture
+
+```mermaid
+flowchart TD
+    accTitle: Who initiates each request?
+    accDescr: The application submits work. A worker requests a lease and commits results through the server, but calls external providers directly.
+    App("Application") -->|Submit work| Server("Execution server")
+    Worker("Worker") -->|Lease work<br/>Commit results| Server
+    Worker -->|Call directly| Provider("External provider")
+    Server -->|Persist state and events| Store[("SQLite or PostgreSQL")]
+    classDef default fill:#f6f8fa,stroke:#8494a7,color:#182838
+    classDef primary fill:#164da2,stroke:#164da2,color:#fff
+    class Server primary
+```
+
 ## Run one durable job
 
 The maintained quickstart runs one job against a single-node SQLite engine over HTTP: submit an execution, take a lease with a fencing token, commit a step to the journal, complete under that lease, and read the stored result back. You act as the worker with `curl`, so the lease and journal stay visible. No SDK, model key, or external service is involved.

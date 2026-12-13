@@ -4,6 +4,23 @@ An execution has one of eight `ExecutionStatus` values and a separate `paused`
 flag. An attempt has its own outcome. A failed attempt does not always fail the
 execution: with retries left, the execution waits for the next attempt.
 
+A suspended job and a failed attempt with retries left can both return to `Ready`.
+The full set of outcomes is in the [transition table](#transitions).
+
+```mermaid
+flowchart TD
+    accTitle: How a job returns to the ready queue
+    accDescr: A lease moves a ready job to running. Suspended jobs return when their wait resolves. Retries return on a tick after backoff.
+    Ready("Ready") -->|Lease| Running
+    Running -->|Suspend| Waiting
+    Running -->|Retry| RetryWaiting
+    Waiting -->|Wait resolves| Next("Ready")
+    RetryWaiting -->|Tick when due| Next
+    classDef default fill:#f6f8fa,stroke:#8494a7,color:#182838
+    classDef primary fill:#164da2,stroke:#164da2,color:#fff
+    class Running primary
+```
+
 ## Statuses
 
 | Status | Terminal | Meaning and how it is committed |

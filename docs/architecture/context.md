@@ -48,23 +48,9 @@ The division of durable data is in
 
 ## Diagram
 
-```mermaid
-flowchart TD
-    accTitle: Who initiates each request?
-    accDescr: The application submits work. A worker requests a lease and commits results through the server, but calls external providers directly.
-    App("Application") -->|Submit work| Server("Execution server")
-    Worker("Worker") -->|Lease work<br/>Commit results| Server
-    Worker -->|Call directly| Provider("External provider")
-    Server -->|Persist state and events| Store[("SQLite or PostgreSQL")]
-    classDef default fill:#f6f8fa,stroke:#8494a7,color:#182838
-    classDef primary fill:#164da2,stroke:#164da2,color:#fff
-    class Server primary
-```
-
-Every arrow points toward the server or the provider; no arrow leaves the
-server toward a worker, because the engine never pushes work. Workers call
-providers directly, so external effects sit outside the engine boundary and
-outside its transaction.
+The [system architecture diagram](../../README.md#system-architecture) shows
+which process initiates each request. Workers call providers directly, so
+external effects fall outside the engine’s transaction.
 
 [Component map](components.md) ·
 [Execution flow](../execution/execution-flow.md) ·
