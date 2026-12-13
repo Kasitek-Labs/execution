@@ -1,25 +1,51 @@
 # KasiTek Execution
 
-A durable, open-source execution engine for long-running workloads.
+A durable execution engine for long-running workloads. Workers take time-bounded leases over HTTP, commit step results to a journal, and resume from committed steps after a crash. Workloads need not be AI agents.
 
-The engine accepts runs, leases them to workers, records committed steps in a journal, and resumes from the journal after crashes or restarts. It is written in Rust, supports SQLite for local development and PostgreSQL for production, and can run general-purpose workloads as well as AI agents.
+It is written in Rust. One server process with SQLite is the default local setup; PostgreSQL backs production deployments that need concurrent writers or several server replicas.
 
-## Features
+## Run one durable job
 
-- **Leased execution with fencing:** Workers hold time-bounded leases with fencing tokens so expired attempts cannot overwrite state.
-- **Step journal & replay:** Committed step results are persisted and replayed on recovery instead of being re-executed.
-- **Durable waits:** Approvals, timers, and external signals survive worker crashes and process restarts.
-- **SQLite & PostgreSQL:** Use SQLite for single-process local development and PostgreSQL for concurrent production workloads.
-- **Tenant isolation & security:** Separate tenants, scoped tokens, signed workers, and optional payload redaction and encryption.
-- **Run inspector:** Built-in web UI and CLI to inspect steps, events, attempts, state, child runs, and failures.
-- **Rust & TypeScript SDKs:** Integrate workers from Rust or TypeScript, including a `DurableExecutionAdapter` for the Agent Runtime.
+The maintained quickstart runs one job against a single-node SQLite engine over HTTP: submit an execution, take a lease with a fencing token, commit a step to the journal, complete under that lease, and read the stored result back. You act as the worker with `curl`, so the lease and journal stay visible. No SDK, model key, or external service is involved.
 
-## Example
+**Prerequisites:** Rust 1.91 or newer with `cargo`, Bash, `curl` and `jq`, run from the `execution` directory of a checkout. The example binds to loopback, uses a disposable SQLite file and a synthetic execution ID, and removes only its own temporary directory.
 
-Attach a TypeScript worker to the engine and run a durable agent loop.
+**Start here:** [Run one durable job](examples/README.md) — the single maintained quickstart. It covers both terminals, expected output, the empty-lease response, an expired lease, the `409 CONFLICT` on a reused ID, and cleanup.
 
-```typescript
-import { ApprovalSuspensionSignal, createAgentRuntime } from "@kasitek/runtime";
+Excerpt (abridged) — the quickstart's final read-back:
+
+```json
+{
+  "id": "demo-1755512345",
+  "status": "completed",
+  "result": {
+    "done": true
+  },
+  "steps": [
+    "model-1"
+  ]
+}
+```
+
+That output shows a committed journal step and a completed execution. The hello-world run does not exercise crash recovery, lease-expiry rejection, or provider deduplication. For the crash question, read [Crash recovery](docs/execution/recovery.md).
+
+## What the engine provides
+
+- **Leases with fencing tokens:** each lease carries an expiry and a fencing token. A write from an expired attempt is rejected with `LEASE_EXPIRED` or `STALE_ATTEMPT` instead of overwriting newer state.
+- **Step journal and replay:** committed step output is persisted by key and returned on retry, so a resumed worker does not re-run a committed step.
+- **Durable waits:** approvals, timers and external signals persist across worker crashes and server restarts.
+- **Two stores:** SQLite for a single process; PostgreSQL when concurrent writers or multiple server replicas share one database.
+- **Inspection:** the server serves a run inspector at `/ui`, and the `kasitek-execution` CLI reads the same SQLite database.
+- **Clients:** the Rust crate `kasitek-execution-client` and the TypeScript package `@kasitek/execution-client`, plus an adapter for `@kasitek/runtime`.
+
+Scope and limits: the engine guarantees that committed progress survives a restart and that a stale attempt cannot commit. It does not make an external side effect exactly-once. If a worker dies after a provider accepted a request but before the step commits, the retry can repeat that effect unless the provider or your application reconciles it. See [Crash recovery](docs/execution/recovery.md) for the commit boundary and the caller's obligations.
+
+## Optional: a TypeScript agent worker
+
+Once the HTTP job above has completed, you can drive the same engine from a TypeScript agent loop. This is an abridged excerpt from the [TypeScript SDK guide](sdk/typescript/README.md), not a standalone program: `model` and `agent` come from your `@kasitek/runtime` application, and `runId` is the leased execution ID. Install the package first with `pnpm install` in `sdk/typescript`.
+
+```ts
+import { createAgentRuntime, ApprovalSuspensionSignal } from "@kasitek/runtime";
 import { DurableExecutionAdapter, EngineClient } from "@kasitek/execution-client";
 
 const client = new EngineClient({
@@ -29,7 +55,7 @@ const client = new EngineClient({
 });
 
 const lease = await client.lease("worker-1", 30_000);
-if (!lease) throw new Error("No work available");
+if (!lease) throw new Error("no work");
 
 const adapter = new DurableExecutionAdapter({
   client,
@@ -39,35 +65,15 @@ const adapter = new DurableExecutionAdapter({
 
 const runtime = createAgentRuntime({ model, executionAdapter: adapter });
 const result = await runtime.run(agent, { runId: lease.execution_id, prompt: "Process order #1042" });
-
 await client.complete(lease, result);
 adapter.dispose();
 ```
 
-See [`sdk/typescript`](sdk/typescript) for the full worker loop, replay rules, and tests.
+The SDK guide explains how the adapter checks `/v1/executions/:id/steps/:key` before running a step, which keeps a resumed `runId` from repeating committed work.
 
-## Getting started
+## Stores and deployment
 
-Requires Rust (`cargo`). Start the engine locally with SQLite:
-
-```bash
-ENGINE_ADDR=127.0.0.1:8080 \
-ENGINE_DB=engine.sqlite \
-ENGINE_AUTH_TOKEN=dev-token \
-ENGINE_TENANT_ID=default \
-cargo run -p kasitek-execution-server
-```
-
-Submit and lease a run with the CLI:
-
-```bash
-cargo run -p kasitek-execution-cli -- --db engine.sqlite submit \
-  --id exec-1 --workload demo --input '{"hello":"world"}'
-
-cargo run -p kasitek-execution-cli -- --db engine.sqlite lease --worker cli-worker
-```
-
-Open the run inspector at `http://127.0.0.1:8080/ui` using the token above and tenant `default`. For PostgreSQL, set `DATABASE_URL` instead of `ENGINE_DB`.
+Start the server with `ENGINE_DB` for SQLite or `DATABASE_URL` for PostgreSQL (`DATABASE_URL` takes precedence). Setting `ENGINE_AUTH_TOKEN` enables bearer auth; API requests carry the configured tenant as `x-tenant-id` (`ENGINE_TENANT_ID`, default `default`). `ENGINE_ADDR` changes the listen address. For production shape, backups, limits and alerts, start at the [operations index](docs/operations/README.md).
 
 ## Related projects
 
@@ -81,7 +87,8 @@ Use the Execution Engine on its own or alongside these projects.
 
 ## Documentation
 
-- [Documentation](docs/README.md) — architecture, crash recovery, operations, security, and backup guides.
+- [Documentation index](docs/README.md) — quickstart, architecture, crash recovery, operations, SDK and release history.
+- [Changelog](CHANGELOG.md)
 - [Security policy](SECURITY.md)
 
 ## Contributing
