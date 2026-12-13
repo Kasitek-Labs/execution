@@ -2,23 +2,40 @@
 
 Worker-side client and runtime `ExecutionAdapter` for KasiTek Execution.
 
-The engine is Rust. This package only talks to it over HTTP and makes the
-`@kasitek/runtime` loop durable.
+The package is `@kasitek/execution-client` (version `0.1.0`). The engine is
+Rust; this package only talks to it over HTTP and makes the `@kasitek/runtime`
+loop durable. It is published from this directory by the release workflow; from
+a checkout, build it locally as below.
 
-## Build
+## Build and test
+
+Prerequisites: Node 24 (the version CI uses), pnpm 10, and a Rust toolchain
+when you want to run the integration test.
 
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build
+
+# The durability test spawns the compiled server and writes a temporary SQLite file.
+cargo build -p kasitek-execution-server   # from the repository root
 pnpm test
 ```
 
-`pnpm test` starts the compiled Rust server (`target/debug/kasitek-execution-server`),
-runs a scripted agent through the engine, crashes the worker after a committed
-tool step, resumes with the same `runId`, and proves the committed model/tool
-steps are not repeated.
+`pnpm test` runs `node --test test/*.test.mjs`. The suite has two tests:
+
+- the effect-key test checks that `effectIdempotencyKey` is stable across
+  resumes and scoped per step;
+- the durability test starts the compiled server, runs a scripted agent
+  through the engine, crashes the worker after committed steps, resumes with
+  the same `runId`, and asserts committed steps are not repeated.
+
+The durability test needs `@kasitek/runtime` (or the sibling
+`runtime/dist/index.js` path in this repository). Without it the test skips
+rather than failing. `pnpm test` does not build the Rust server for you.
 
 ## Usage
+
+Excerpt: the host supplies `agent`, `model`, and `runId`.
 
 ```ts
 import { createAgentRuntime, ApprovalSuspensionSignal } from "@kasitek/runtime";
@@ -26,8 +43,8 @@ import { DurableExecutionAdapter, EngineClient } from "@kasitek/execution-client
 
 const client = new EngineClient({
   baseUrl: "http://127.0.0.1:8080",
-  token: "dev-token",
-  tenantId: "default",
+  token: process.env.ENGINE_AUTH_TOKEN,
+  tenantId: process.env.ENGINE_TENANT_ID ?? "default",
 });
 
 const lease = await client.lease("worker-1", 30_000);
@@ -42,14 +59,24 @@ const adapter = new DurableExecutionAdapter({
 
 const runtime = createAgentRuntime({ model, executionAdapter: adapter });
 const result = await runtime.run(agent, { runId, prompt: "go" });
-await client.complete(lease, result);
+await client.complete(lease, result.output ?? {});
 adapter.dispose();
 ```
 
-## Replay rules
+## Replay and completion rules
 
 - Each `executeStep` checks `GET /v1/executions/:id/steps/:key` first.
 - A committed step returns its journaled output without calling the wrapped function.
 - A missing step runs the function and commits the output under the same key.
 - Resume the runtime with the **same `runId`**; operation IDs are derived from it.
 - Approvals suspend the execution and throw the host-provided suspension error.
+- `complete` and `fail` are not retried or made idempotent by this SDK. If the
+  response is lost after the engine commits, query the execution instead of
+  replaying the call.
+- Steps are committed one HTTP request at a time. The SDK does not use the
+  run-session lease, batch-commit or run-session completion routes.
+- Heartbeats are sent on `heartbeatIntervalMs`; errors are ignored. A lost
+  lease surfaces on the next mutating call, not as a local event.
+
+For the effect window between provider success and step commit, see
+[effect reconciliation](../../docs/operations/security.md#effect-reconciliation).

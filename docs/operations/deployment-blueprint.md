@@ -3,7 +3,7 @@
 The supported production model is **one engine per tenant**: one engine
 deployment, its own PostgreSQL database, its own keys, and its own workers.
 There is no shared multi-tenant engine. This page is the repeatable shape
-for provisioning one tenant; the Helm chart in `charts/execution/`
+for provisioning one tenant; the [Helm chart](../../charts/execution/README.md)
 implements it.
 
 ## Shape
@@ -27,6 +27,7 @@ does not scale past one replica.
 1. **Secrets** (never commit values):
 
    ```bash
+   kubectl create namespace engine-<tenant>   # or use --create-namespace at install
    kubectl create secret generic engine-secrets -n engine-<tenant> \
      --from-literal=auth-token="$(openssl rand -hex 32)" \
      --from-literal=worker-secret="$(openssl rand -hex 32)" \
@@ -58,9 +59,12 @@ does not scale past one replica.
      -H "authorization: Bearer $AUTH_TOKEN" -H "x-tenant-id: <tenant>" \
      -H 'content-type: application/json' \
      -d '{"execution_id":"smoke-1","workload":{"name":"agent","version":"v1"},"input":{"q":"hi"}}'
-   # lease via your worker (or the CLI against the same store), commit a
-   # step, then complete; GET /v1/executions/smoke-1 must show completed.
+   # lease via your worker, commit a step, then complete.
+   # GET /v1/executions/smoke-1 must show completed.
    ```
+
+   The CLI opens a SQLite file only, so it cannot drive a PostgreSQL
+   deployment. Use a worker, the SDKs, or `curl` against the HTTP API.
 
 ## Upgrade and rollback
 
@@ -69,10 +73,11 @@ helm upgrade engine charts/execution -n engine-<tenant>
 helm rollback engine -n engine-<tenant>     # previous revision
 ```
 
-Schema/protocol notes: persisted state carries `schema_version` and is
-migrated forward on load; a newer binary rejecting older state (or vice
-versa) surfaces `UNSUPPORTED_SCHEMA_VERSION` (422) — roll **forward**,
-not back past a schema bump. Back up before upgrades
+Schema/protocol notes: persisted execution state carries `schema_version` and
+is normalized on load. Tables are created when missing; there is no
+`ALTER`-based table migration in this release. A newer binary rejecting older
+state (or vice versa) surfaces `UNSUPPORTED_SCHEMA_VERSION` (422) — roll
+**forward**, not back past a schema bump. Back up before upgrades
 ([backup/restore](backup-restore.md)).
 
 ## Backups, monitoring, teardown
@@ -84,8 +89,14 @@ not back past a schema bump. Back up before upgrades
   [runbooks](runbooks.md).
 - Retention: `scripts/retention.sh` or `POST /v1/admin/purge`.
 - Teardown: export anything retained first, then
-  `helm uninstall engine -n engine-<tenant>` and delete the PVC/Secret —
-  uninstalling destroys the journal; there is no soft-delete.
+  `helm uninstall engine -n engine-<tenant>`. With SQLite
+  (`persistence.enabled`), the chart's PVC is a release resource and is
+  deleted with the release. With the bundled PostgreSQL, the StatefulSet's
+  volume claims are not part of the release and survive uninstall. List them
+  with `kubectl -n engine-<tenant> get pvc`, then delete the PostgreSQL data
+  claim (named `data-<fullname>-postgres-0`) and any other tenant volumes
+  explicitly. Delete the Secret too. There is no soft-delete; a deleted store
+  is gone.
 
 ## Exercise log
 
