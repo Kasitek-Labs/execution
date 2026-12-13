@@ -219,12 +219,16 @@ Not verified here:
 
 ## Diagram
 
-![Crash recovery](../diagrams/09-recovery.svg)
+![A provider can accept a request before the worker records the result](../diagrams/09-recovery.svg)
 
-The illustration shows the window at a coarse level. The numbered sequence in
-the text is authoritative: the lease is per execution, attempts are per lease,
-and the journal is keyed by step. The figure still carries earlier labels and
-is being redrawn.
+The figure sets what the provider knows beside what the engine knows. Worker A
+sends `charge-card` with effect key `invoice-run-42:charge-card`; the provider
+accepts it while the journal stays empty. The lease then expires, two ticks hand
+attempt 2 to worker B under a new fencing token, and worker B either repeats the
+call or replays a committed step. The lease is per execution, attempts are per
+lease, and the journal is keyed by step, so the numbered sequence above remains
+authoritative. Where a repeat cannot be deduplicated, reconcile against the
+provider's records or escalate before repeating the effect.
 
 [Editable Mermaid source](../diagrams/09-recovery.mmd) ·
 [Concurrency and work distribution](concurrency.md) ·
