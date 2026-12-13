@@ -220,33 +220,21 @@ Not verified here:
 ## Diagram
 
 ```mermaid
-sequenceDiagram
-    participant WA as Worker A
-    participant P as External Provider
-    participant E as Execution Server
-    participant WB as Worker B
-
-    WA->>E: POST /v1/worker/lease
-    E-->>WA: attempt 1, token 1
-    WA->>P: charge-card (key K)
-    P-->>WA: 200 OK (effect applied)
-
-    rect rgba(230, 120, 40, 0.15)
-        Note over WA,WB: Uncertain window: Worker A dies before commitStep
-        Note over WA: crashes before commitStep
-        Note over E: no journal record for charge-card
-    end
-
-    Note over E: lease expires, then POST /v1/admin/tick x2
-    WB->>E: POST /v1/worker/lease
-    E-->>WB: attempt 2, token 2
-    WA-xE: late write (token 1)
-    E-->>WA: 409 STALE_ATTEMPT
-    WB->>E: GET steps/charge-card
-    E-->>WB: 404 (not committed)
-    WB->>P: charge-card (same key K)
-    Note over P: deduplicates only if provider honors K
-    Note over WA,WB: if A died after commitStep, GET returns the stored output and B skips the provider
+flowchart TD
+    accTitle: A payment can succeed before the journal records it
+    accDescr: Worker A crashes after the provider accepts a charge. Worker B sees no result and must check whether the provider can safely deduplicate a retry. The server rejects writes from the old lease.
+    A("Worker A requests<br/>a charge with key K")
+    A --> Paid("Provider accepts it")
+    Paid --> Gap("A crashes before commit")
+    Gap -->|Ticks process expiry<br/>and retry delay| B("Worker B leases the job<br/>Late writes from A fail")
+    B --> Journal("No result in the journal")
+    Journal -->|Key K honored| Retry("Retry with key K")
+    Journal -->|Dedupe uncertain| Check("Reconcile first")
+    classDef default fill:#f6f8fa,stroke:#8494a7,color:#182838
+    classDef primary fill:#164da2,stroke:#164da2,color:#fff
+    classDef warning fill:#fff1d6,stroke:#b97212,color:#753b08
+    class Gap warning
+    class B primary
 ```
 
 Worker A sends `charge-card` with effect key `invoice-run-42:charge-card`;

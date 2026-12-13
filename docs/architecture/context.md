@@ -49,35 +49,16 @@ The division of durable data is in
 ## Diagram
 
 ```mermaid
-flowchart LR
-    subgraph Callers["Callers"]
-        H["Host App"]
-        A["Agent Server (optional)"]
-        O["Operator / CLI"]
-    end
-
-    subgraph Workers["Workers"]
-        W["Worker (Rust / TS SDK)"]
-    end
-
-    subgraph Engine["KasiTek Execution"]
-        S["HTTP Server<br/>kasitek-execution-server<br/>/v1/* · /ui · /metrics"]
-    end
-
-    subgraph Stores["Durable Store"]
-        Q[("SQLite<br/>single process")]
-        G[("PostgreSQL<br/>multi-replica")]
-    end
-
-    X["External Providers"]
-
-    H -->|"submit / inspect / tick"| S
-    A -->|"submit / approve / tick"| S
-    O -->|"tick / inspect"| S
-    W -->|"PULL lease, commit steps, complete"| S
-    W -->|"side effects (key K)"| X
-    S -->|"atomic state + events"| Q
-    S -->|"atomic state + events"| G
+flowchart TD
+    accTitle: Who initiates each request?
+    accDescr: The application submits work. A worker requests a lease and commits results through the server, but calls external providers directly.
+    App("Application") -->|Submit work| Server("Execution server")
+    Worker("Worker") -->|Lease work<br/>Commit results| Server
+    Worker -->|Call directly| Provider("External provider")
+    Server -->|Persist state and events| Store[("SQLite or PostgreSQL")]
+    classDef default fill:#f6f8fa,stroke:#8494a7,color:#182838
+    classDef primary fill:#164da2,stroke:#164da2,color:#fff
+    class Server primary
 ```
 
 Every arrow points toward the server or the provider; no arrow leaves the
