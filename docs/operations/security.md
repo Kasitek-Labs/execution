@@ -2,15 +2,26 @@
 
 ## Authentication and tenancy
 
-- The server accepts `Authorization: Bearer <token>` when `ENGINE_AUTH_TOKEN` is
-  set.
-- Every authorized request must send `x-tenant-id`, matching `ENGINE_TENANT_ID`.
+- Setting `ENGINE_AUTH_TOKEN` requires `Authorization: Bearer <token>` on every
+  `/v1` endpoint except `GET /v1/protocol`.
+- Every request to an authenticated `/v1` endpoint must also send `x-tenant-id`,
+  matching `ENGINE_TENANT_ID` (default `default`), whether or not a bearer token
+  is configured.
+- `/`, `/health`, `/ready`, `/metrics`, `/openapi.json`, `/ui`, `/ui/app.js`,
+  `/ui/styles.css` and `/v1/protocol` are unauthenticated. Expose them only on
+  the network you intend.
 - V1 is **single-tenant per deployment**. The tenant key belongs to that
   deployment; multi-tenant keyrings are a later layer.
-- Terminate mTLS at a reverse proxy when client certificates are required.
-- Enable native TLS with `ENGINE_TLS_CERT` and `ENGINE_TLS_KEY`.
-- The UI is static and unauthenticated; its API calls use the token the operator
-  enters. Protect the UI with the same network boundary as the API.
+- Enable native TLS with `ENGINE_TLS_CERT` and `ENGINE_TLS_KEY`. Set
+  `ENGINE_TLS_CLIENT_CA` to require client certificates at the handshake (see
+  [mTLS client certificates](#mtls-client-certificates)).
+- Terminating TLS at a reverse proxy is supported, but the engine then sees no
+  client certificate. The proxy must enforce mTLS itself; bearer-token,
+  tenant and worker-signature checks still run inside the engine.
+- The run inspector at `/ui` is a static page with no server-side session. It
+  keeps the token and tenant you type into browser `localStorage` and sends
+  them with its `/v1` fetches. Protect `/ui` with the same network boundary as
+  the API: anyone who can load it can also call the API.
 
 ## Signed workers
 
@@ -22,19 +33,27 @@ x-worker-timestamp: <unix milliseconds>
 x-worker-signature: <hex HMAC-SHA256(secret, timestamp + "\n" + "POST" + "\n" + path + "\n" + worker_id)>
 ```
 
-Timestamps older than five minutes are rejected. The Rust and TypeScript
-clients sign automatically when configured with the worker secret. TLS protects
-the body; the HMAC binds identity, path, and time.
+A timestamp more than five minutes away from the server clock (past or future)
+is rejected. The Rust and TypeScript clients sign automatically when configured
+with the worker secret. TLS protects the body; the HMAC binds identity, path,
+and time.
 
 ## Payload protection
 
 - `ENGINE_REDACT_PATTERNS` adds comma-separated regexes. Defaults redact bearer
   tokens, email addresses, and common `key=value` secrets.
-- `ENGINE_TENANT_KEY` is a 32-byte hex key. When set, step inputs/outputs,
-  results, state values, and approval requests are stored as AES-256-GCM
-  envelopes and decrypted at the API boundary.
-- Root execution input is redacted but not encrypted because it participates in
-  idempotency comparison.
+- `ENGINE_TENANT_KEY` is a 32-byte hex key. When set, the server encrypts these
+  fields with AES-256-GCM and decrypts them when building a response:
+  worker step input/output (`/v1/worker/steps` and the run-session step and
+  batch routes), terminal output (`/complete`), state values
+  (`/v1/worker/state`) and approval request text (`/suspend`).
+- Redaction also applies to those fields. Root execution input is redacted but
+  not encrypted because it participates in the idempotency comparison.
+- The current write paths do **not** encrypt wait resolutions (approval
+  decision data, signal payloads, child results) or queued signal payloads;
+  they are stored as supplied. Error strings and event metadata are also
+  stored without encryption. Keep secrets out of those fields, or encrypt at
+  the caller.
 - Keep large artifacts in private object storage and pass references.
 
 ### Key rotation
@@ -61,10 +80,10 @@ spec (keys are resolved at startup today).
 
 - HTTP request bodies are capped at 1 MiB.
 - At most 64 requests are processed concurrently.
-- A process-wide rate limit allows 600 authorized requests per minute; the API
-  returns `429 RATE_LIMITED` beyond that. Configure it with
-  `ENGINE_RATE_LIMIT_PER_MINUTE` (`0` disables the limit for isolated benchmarks
-  or tests).
+- A per-process rate limit allows 600 authorized requests per minute; each
+  replica counts separately. The API returns `429 RATE_LIMITED` beyond that.
+  Configure it with `ENGINE_RATE_LIMIT_PER_MINUTE` (`0` disables the limit for
+  isolated benchmarks or tests).
 - Use a reverse proxy for per-IP and per-tenant limits in production.
 
 ## Observability
@@ -75,7 +94,11 @@ spec (keys are resolved at startup today).
 
 ## Audit and retention
 
-- Every committed transition is an event with a timestamp in the `events` table.
+- State-changing transitions append an event with a timestamp to the `events`
+  table, which is append-only. A duplicate step commit returns the stored
+  record without a new event, while a repeated `cancel` or `pause` can append
+  an event without changing state. Use execution status, not event count, to
+  decide what happened.
 - `POST /v1/admin/purge` removes terminal executions and their journal after the
   retention window.
 - Back up and restore with the database operator's tooling; see
@@ -95,9 +118,10 @@ Approval waits are two-stage and never auto-decide:
 
 Both stages fire exactly once per wait (persisted flags), only while the
 execution is still `Waiting`, and resolving the wait before a deadline
-suppresses the later stages. Deadlines are evaluated when the engine ticks
-(`tick()` / lease expiry path); operators driving long-lived waits should
-tick regularly or rely on request-driven ticks.
+suppresses the later stages. Deadlines are evaluated only when the engine
+ticks; no server request triggers a tick. Schedule `POST /v1/admin/tick`
+(or `kasitek-execution tick` for a SQLite store) if you rely on reminders,
+escalations or timers.
 
 ## Effect reconciliation
 
@@ -129,5 +153,11 @@ client certificates from the deployment's CA; rotate by adding the new CA
 to the bundle and redeploying.
 
 ## Known gaps
-- Cloud KMS-backed key loading is not implemented; keys come from env config (see Payload protection).
+- Cloud KMS-backed key loading is not implemented; keys come from env config
+  (see Payload protection).
+- Wait resolutions and queued signals are not encrypted (see Payload
+  protection).
+- There is no automatic ticker. Lease expiry, retry promotion, timers and
+  approval reminders advance only when `/v1/admin/tick` or the CLI `tick`
+  command runs.
 - Redaction is best-effort; the runtime must not emit secrets.

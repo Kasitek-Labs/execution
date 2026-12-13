@@ -26,6 +26,11 @@ drains remaining work, then verifies every submitted execution:
 The summary JSON (`submitted`, `completed`, `lost`, `restarts`) is the
 evidence record; the server log is kept in the temp store dir it prints.
 
+The harness never calls `/v1/admin/tick`. An attempt killed mid-lease stays
+`running`; the final drain leases `ready` work only, and the check requires
+every submitted execution to remain readable. That is the durability claim it
+tests — not automatic lease recovery.
+
 ## Chaos matrix
 
 | Fault | Covered by |

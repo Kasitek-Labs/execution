@@ -10,8 +10,13 @@ CI runs three relevant jobs/tests on every push and pull request:
 
 - **`test`** — `cargo test --workspace` (SQLite-backed suites included)
 - **`postgres`** — `cargo test -p kasitek-execution-store-postgres --test postgres -- --ignored`
+  and `cargo test -p kasitek-execution-server --test multi_replica -- --ignored`
   against a `postgres:16` service container (`TEST_DATABASE_URL` env)
 - **`typescript`** — SDK contract tests against the compiled server
+
+The PostgreSQL and multi-replica suites are marked `#[ignore]`; a default
+`cargo test --workspace` does not run them. They need a live database and are
+exercised by the CI `postgres` job.
 
 The Postgres suite mirrors the core SQLite contract scenarios:
 
@@ -26,16 +31,31 @@ The Postgres suite mirrors the core SQLite contract scenarios:
 
 ## Intentional divergences
 
-None known at the contract level: leases, fencing tokens, step journaling,
-event persistence, and idempotency semantics are intended to be identical.
+The contract surface is intended to be identical: leases, fencing tokens, step
+journaling, event persistence and idempotency semantics. These code-level
+differences do not change that surface but matter operationally:
 
-Operational differences (by deployment shape, not contract):
+- **Claim scan.** SQLite selects up to 10 ready candidates once
+  (`ORDER BY created_at, id LIMIT 10`). PostgreSQL loops one candidate at a
+  time with an exclusion list, so it can scan further in one call. With the
+  current lease checks a ready candidate should always be leasable, but the
+  bound is real.
+- **Transactions and writers.** SQLite uses one `Mutex<Connection>` per process
+  and `rusqlite`'s deferred transactions. It is not verified for multiple
+  processes writing one file. PostgreSQL uses a connection pool, row locks and
+  `FOR UPDATE SKIP LOCKED`, and is the tested multi-replica path.
+- **Purge count.** SQLite returns `usize`; PostgreSQL returns `u64`. The server
+  normalizes the value.
+- **Schema.** Both stores create the same tables without foreign keys; cleanup
+  is manual in both.
+
+Deployment-shape differences:
 
 - **SQLite** — single file, single-process; the right choice for local dev
   and single-node deployments. Writes serialise through one connection.
 - **PostgreSQL** — multi-process/multi-replica capable; required for
-  horizontally scaled deployments. Connection pooling and migration
-  handling are PostgreSQL-specific.
+  horizontally scaled deployments. Connection pooling and schema creation are
+  PostgreSQL-specific.
 
 ## Running the Postgres suite locally
 
@@ -44,4 +64,6 @@ docker run -d --name engine-pg -e POSTGRES_PASSWORD=postgres \
   -e POSTGRES_DB=engine_test -p 5432:5432 postgres:16
 TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/engine_test \
   cargo test -p kasitek-execution-store-postgres --test postgres -- --ignored
+TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/engine_test \
+  cargo test -p kasitek-execution-server --test multi_replica -- --ignored
 ```
