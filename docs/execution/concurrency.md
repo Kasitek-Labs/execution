@@ -76,9 +76,9 @@ consume that window.
 
 What is **not** implemented: admission control with capacity, bounded ready
 queues, worker slot advertising, priority classes, backpressure to
-submitters, or fair sharing between workloads. The old slot illustration in
-[`08-concurrency.svg`](../diagrams/08-concurrency.svg) shows a scheduler that
-the code does not implement and is not reproduced here.
+submitters, or fair sharing between workloads. This page does not reproduce
+the old slot illustration: it showed a scheduler and a fixed slot pool that
+the code does not implement.
 
 ## Store concurrency
 

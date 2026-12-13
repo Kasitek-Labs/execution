@@ -54,4 +54,8 @@ These pages describe KasiTek Execution 0.1.0 as implemented at this revision. St
 
 ## Diagram sources
 
-SVG and Mermaid source pairs live in `diagrams/`; Markdown remains the editable documentation source. The offline [atlas](atlas.html) stays available during migration, and existing page paths keep resolving.
+Diagrams are native Mermaid blocks inside the Markdown page they describe, so
+the page and the diagram change in one commit and GitHub renders both themes
+without a checked-in SVG or a separate source file. There is no separate
+diagram directory and no static HTML atlas; if a drawing is needed, add a
+fenced `mermaid` block to the page and review it in light and dark mode.

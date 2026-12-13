@@ -219,18 +219,47 @@ Not verified here:
 
 ## Diagram
 
-![A provider can accept a request before the worker records the result](../diagrams/09-recovery.svg)
+```mermaid
+sequenceDiagram
+    participant WA as Worker A
+    participant P as External Provider
+    participant E as Execution Server
+    participant WB as Worker B
 
-The figure sets what the provider knows beside what the engine knows. Worker A
-sends `charge-card` with effect key `invoice-run-42:charge-card`; the provider
-accepts it while the journal stays empty. The lease then expires, two ticks hand
-attempt 2 to worker B under a new fencing token, and worker B either repeats the
-call or replays a committed step. The lease is per execution, attempts are per
-lease, and the journal is keyed by step, so the numbered sequence above remains
-authoritative. Where a repeat cannot be deduplicated, reconcile against the
-provider's records or escalate before repeating the effect.
+    WA->>E: POST /v1/worker/lease
+    E-->>WA: attempt 1, token 1
+    WA->>P: charge-card (key K)
+    P-->>WA: 200 OK (effect applied)
 
-[Editable Mermaid source](../diagrams/09-recovery.mmd) ·
+    rect rgba(230, 120, 40, 0.15)
+        Note over WA,WB: Uncertain window: Worker A dies before commitStep
+        Note over WA: crashes before commitStep
+        Note over E: no journal record for charge-card
+    end
+
+    Note over E: lease expires, then POST /v1/admin/tick x2
+    WB->>E: POST /v1/worker/lease
+    E-->>WB: attempt 2, token 2
+    WA-xE: late write (token 1)
+    E-->>WA: 409 STALE_ATTEMPT
+    WB->>E: GET steps/charge-card
+    E-->>WB: 404 (not committed)
+    WB->>P: charge-card (same key K)
+    Note over P: deduplicates only if provider honors K
+    Note over WA,WB: if A died after commitStep, GET returns the stored output and B skips the provider
+```
+
+Worker A sends `charge-card` with effect key `invoice-run-42:charge-card`;
+the provider accepts it while the journal stays empty. The lease then expires,
+two ticks hand attempt 2 to worker B under a new fencing token, and worker B
+either repeats the call or replays a committed step. The sequence composes
+boundary 2 and boundary 4: the late write stands for a stale attempt that lost
+its lease, not for the dead process itself. The lease is per execution,
+attempts are per lease, and the journal is keyed by step, so the numbered
+sequence above remains authoritative. Where a repeat cannot be deduplicated,
+reconcile against the provider's records or escalate before repeating the
+effect.
+
 [Concurrency and work distribution](concurrency.md) ·
 [Concepts](../architecture/concepts.md) ·
 [Documentation index](../README.md)

@@ -7,7 +7,7 @@ Begin with [system context](../architecture/context.md) and [components](../arch
 ## Documentation changes
 
 - Keep one question per page and per diagram, and label arrows with their meaning.
-- Update Markdown, the Mermaid source and the rendered SVG in the same pull request when a contract changes. Render the diagram and check it at narrow and wide widths in both themes; do not let the source and the rendered file describe different systems.
+- Update the Markdown, including its Mermaid block, in the same pull request as the contract change. Render the diagram at narrow and wide widths in both themes; do not let the drawing and the prose describe different systems.
 - Mark unresolved decisions explicitly. Link the implementation and test evidence that supports a claim.
 - Add or update an [ADR](../decisions/README.md) for a significant trade-off, with reproducible evidence for any performance claim.
 - State the revision a claim was checked against. Do not present a proposed design as shipped behavior.

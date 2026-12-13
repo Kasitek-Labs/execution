@@ -48,9 +48,43 @@ The division of durable data is in
 
 ## Diagram
 
-![Workers pull leases from the HTTP server, which commits state and events to SQLite or PostgreSQL](../diagrams/01-context.svg)
+```mermaid
+flowchart LR
+    subgraph Callers["Callers"]
+        H["Host App"]
+        A["Agent Server (optional)"]
+        O["Operator / CLI"]
+    end
 
-[Editable Mermaid source](../diagrams/01-context.mmd) ·
+    subgraph Workers["Workers"]
+        W["Worker (Rust / TS SDK)"]
+    end
+
+    subgraph Engine["KasiTek Execution"]
+        S["HTTP Server<br/>kasitek-execution-server<br/>/v1/* · /ui · /metrics"]
+    end
+
+    subgraph Stores["Durable Store"]
+        Q[("SQLite<br/>single process")]
+        G[("PostgreSQL<br/>multi-replica")]
+    end
+
+    X["External Providers"]
+
+    H -->|"submit / inspect / tick"| S
+    A -->|"submit / approve / tick"| S
+    O -->|"tick / inspect"| S
+    W -->|"PULL lease, commit steps, complete"| S
+    W -->|"side effects (key K)"| X
+    S -->|"atomic state + events"| Q
+    S -->|"atomic state + events"| G
+```
+
+Every arrow points toward the server or the provider; no arrow leaves the
+server toward a worker, because the engine never pushes work. Workers call
+providers directly, so external effects sit outside the engine boundary and
+outside its transaction.
+
 [Component map](components.md) ·
 [Execution flow](../execution/execution-flow.md) ·
 [Documentation index](../README.md)
