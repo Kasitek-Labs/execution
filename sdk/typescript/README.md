@@ -21,7 +21,7 @@ cargo build -p kasitek-execution-server   # from the repository root
 pnpm test
 ```
 
-`pnpm test` runs `node --test test/*.test.mjs`. The suite has three tests:
+`pnpm test` runs `node --test test/*.test.mjs`. The suite has five tests:
 
 - the effect-key test checks that `effectIdempotencyKey` is stable across
   resumes and scoped per step;
@@ -32,6 +32,10 @@ pnpm test
   worker replacement after a suspend, duplicate `resolveWait` rejection, an old
   wait id failing to resolve a later wait, early signal queues resolved on wait
   registration, and late responses rejected after terminal state.
+- the Gate G5 recovery test starts the compiled server and runtime durable
+  adapter, commits a preference-writing tool step, crashes the worker, deletes
+  the preference while down, and resumes: the committed step is replayed from
+  the journal so the forgotten preference is not recreated.
 
 The durability test needs `@kasitek/runtime` (or the sibling
 `runtime/dist/index.js` path in this repository). Without it the test skips
