@@ -16,7 +16,8 @@ without a database or network.
 |---|---|---|
 | Lifecycle | `crates/kasitek-execution-core/tests/lifecycle.rs` | Submit → lease → commit → complete, event ordering, second-lease rejection, commit after completion, pause/resume, cancellation, retry backoff. |
 | Fencing and idempotency | `crates/kasitek-execution-core/tests/fencing.rs` | Stale attempt rejection, lease expiry as a retryable failure, duplicate step commit replay, idempotency key replay and mismatch. |
-| Waits and approvals | `crates/kasitek-execution-core/tests/waits.rs` | Denied approval, signal delivery exactly once, queued signals, reminder and escalation firing once. |
+| Waits and approvals | `crates/kasitek-execution-core/tests/waits.rs`, `sdk/typescript/test/signal-wait-conformance.test.mjs` (real server signal/wait resolution, duplicate/early/late/stale wait id) |
+| Gate G5 recovery | `sdk/typescript/test/gate-g5-recovery.test.mjs` (worker crash between committed preference write and final answer; forgotten preference not recreated on journal replay) | Denied approval, signal delivery exactly once, queued signals, reminder and escalation firing once. |
 | Agent and child runs | `crates/kasitek-execution-core/tests/agent.rs` | Parent/depth links, cascade cancel, budget inheritance and reservation, child waits, child crash replay, depth and fan-out limits. |
 | Versioning | `crates/kasitek-execution-core/tests/versioning.rs` | Deploy impact, compatible reassignment, pause requirement, dynamic contract step-kind checks. |
 | Crash simulation | `crates/kasitek-execution-core/tests/simulation.rs` | Crash before and after each commit, replay of the missing step, committed-step visibility after reassignment. |
