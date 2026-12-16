@@ -31,11 +31,47 @@ Crash behaviour and scheduling limits are in the
 
 `resolve_wait` requires the execution to be `Waiting` and the exact current
 wait id. A duplicate resolution is `InvalidTransition`, not an idempotent
-return. Signal payloads delivered with no active wait are queued for a later
-wait of that name; the queue is unbounded and has no delivery id, so a caller
-retry can enqueue a duplicate. Timer and approval deadlines are evaluated
-only when the engine ticks. Cancelling drops a current wait without committing
-a wait step.
+return. An old wait id cannot resolve a later wait: the engine rejects it with
+a conflict and does not commit the later wait step. Signal payloads delivered
+with no active wait are queued for a later wait of that name; the queue is
+unbounded and has no delivery id, so a caller retry can enqueue a duplicate.
+Timer and approval deadlines are evaluated only when the engine ticks.
+Cancelling drops a current wait without committing a wait step.
+
+### Producer contract for wait responses (Agents outbox)
+
+The engine stores waits, resolution steps and the journal; it does not own
+domain response identity. Producers such as the Agents outbox must apply these
+rules (AGT-34):
+
+- **One logical response row.** Persist the response payload and an outbox row
+  keyed by `(execution_id, wait_op_id, response_id)` in the same transaction
+  before delivering it. Retries reuse that row and payload; the outbox marks it
+  delivered only after the engine acknowledges the resolution or reports a
+  conflict for a wait whose step already exists with the same output.
+- **Duplicates.** Treat a conflict on repeated `resolve_wait` as "already
+  delivered" only after reading the committed `wait_op_id` step and confirming
+  it matches the response. Never map a conflict into a second wait or a retry
+  against a different wait id.
+- **Early responses.** If a response is committed before the worker registers
+  its wait, the producer either (a) bridges the committed response when
+  registering the wait: after `suspend` returns `Waiting`, resolve that exact
+  wait with the stored response instead of sending an early signal, or (b) if
+  it sends a signal while the execution is still running, sends exactly once
+  and verifies the committed wait step payload on resume. Duplicate early
+  signals remain queued because the engine has no delivery id.
+- **Late responses.** Once the execution is terminal or waiting on a different
+  wait id, `resolve_wait` and `signal` fail with a client error. Mark the
+  outbox row stale/ignored and surface it; do not retry.
+- **Stale wait ids.** Key responses by the current wait id/op id. Never reuse
+  a wait id across waits; a stale id is a conflict, not permission to resolve
+  the new wait.
+
+Conformance coverage lives in
+`sdk/typescript/test/signal-wait-conformance.test.mjs` and exercises the
+compiled engine over the TypeScript client: worker replacement, duplicate
+resolution rejection, stale wait id rejection, early signal registration and
+late response rejection.
 
 ## Guarantees and limits
 

@@ -21,13 +21,17 @@ cargo build -p kasitek-execution-server   # from the repository root
 pnpm test
 ```
 
-`pnpm test` runs `node --test test/*.test.mjs`. The suite has two tests:
+`pnpm test` runs `node --test test/*.test.mjs`. The suite has three tests:
 
 - the effect-key test checks that `effectIdempotencyKey` is stable across
   resumes and scoped per step;
 - the durability test starts the compiled server, runs a scripted agent
   through the engine, crashes the worker after committed steps, resumes with
-  the same `runId`, and asserts committed steps are not repeated.
+  the same `runId`, and asserts committed steps are not repeated;
+- the signal/wait conformance test starts the compiled server and covers
+  worker replacement after a suspend, duplicate `resolveWait` rejection, an old
+  wait id failing to resolve a later wait, early signal queues resolved on wait
+  registration, and late responses rejected after terminal state.
 
 The durability test needs `@kasitek/runtime` (or the sibling
 `runtime/dist/index.js` path in this repository). Without it the test skips
@@ -70,6 +74,12 @@ adapter.dispose();
 - A missing step runs the function and commits the output under the same key.
 - Resume the runtime with the **same `runId`**; operation IDs are derived from it.
 - Approvals suspend the execution and throw the host-provided suspension error.
+- `signal` while a matching wait is active resolves it; delivered before the
+  wait is registered the payload is queued for a later wait of that name.
+  `resolveWait` requires the exact current wait id and is not idempotent;
+  duplicate or stale wait ids return a 4xx conflict. See
+  `docs/architecture/concepts.md` ("Producer contract for wait responses") for
+  the outbox rules for duplicate, early and late responses.
 - `complete` and `fail` are not retried or made idempotent by this SDK. If the
   response is lost after the engine commits, query the execution instead of
   replaying the call.
