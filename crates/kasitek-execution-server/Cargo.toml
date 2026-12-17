@@ -17,7 +17,7 @@ kasitek-execution-core = { path = "../kasitek-execution-core" }
 kasitek-execution-store-sqlite = { path = "../kasitek-execution-store-sqlite" }
 kasitek-execution-store-postgres = { path = "../kasitek-execution-store-postgres" }
 async-trait.workspace = true
-axum = "0.7"
+axum = "0.8"
 axum-server = { version = "0.9", features = ["tls-rustls"] }
 tower = { version = "0.5", features = ["limit"] }
 aes-gcm = "0.11"
