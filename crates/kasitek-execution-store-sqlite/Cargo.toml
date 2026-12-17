@@ -11,7 +11,7 @@ publish = false
 kasitek-execution-contracts = { path = "../kasitek-execution-contracts" }
 kasitek-execution-core = { path = "../kasitek-execution-core" }
 async-trait.workspace = true
-rusqlite = { version = "0.41", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json.workspace = true
 
 [dev-dependencies]
