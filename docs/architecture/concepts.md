@@ -42,7 +42,7 @@ Cancelling drops a current wait without committing a wait step.
 
 The engine stores waits, resolution steps and the journal; it does not own
 domain response identity. Producers such as the Agents outbox must apply these
-rules (AGT-34):
+rules:
 
 - **One logical response row.** Persist the response payload and an outbox row
   keyed by `(execution_id, wait_op_id, response_id)` in the same transaction
