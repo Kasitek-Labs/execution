@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Release workflow validation: added tag, Rust workspace/package version, internal publishable dependency requirement, and SDK version relationship checks; dated changelog and storage/compatibility upgrade-note validation; exact-commit CI reuse with missing-check execution; validated manual-dispatch tag source; single-build binary and SDK packaging with unpacked binary startup/help and external SDK import checks; crates.io/npm credential and registry-state failures; release metadata with source commit, published versions, binary checksum, and container digest; and documented dry-run and retry procedures. See `docs/operations/releasing.md` and `docs/versioning.md`.
+
 ## [0.1.0] - 2026-12-09
 
 ### Added

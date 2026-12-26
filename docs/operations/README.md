@@ -18,6 +18,7 @@ per tenant; see the [deployment blueprint](deployment-blueprint.md).
 - [Observability assets](../../observability/README.md) — scrape config,
   dashboards, and alert rules
 - [Verification map](../verification/test-strategy.md) — which suite covers what
+- [Releasing and dry-run procedure](releasing.md) — validation, packaging, publication, and retries
 
 ## Runtime endpoints
 
