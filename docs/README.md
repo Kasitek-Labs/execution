@@ -44,6 +44,8 @@ These pages describe KasiTek Execution 0.1.0 as implemented at this revision. St
 ## Releases and decisions
 
 - [Changelog](../CHANGELOG.md) — released versions and compare links.
+- [Versioning policy](../versioning.md) — tag, workspace/crate, SDK, and pre-1.0 rules.
+- [Releasing](../operations/releasing.md) — validation, dry run, publication, and retry procedure.
 - [Phase release records](releases/) — dated delivery notes for phases 2 through 8.
 - [Architecture decisions](decisions/README.md) — accepted ADRs, kept as dated history.
 
