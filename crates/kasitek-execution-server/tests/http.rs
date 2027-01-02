@@ -739,3 +739,219 @@ async fn operator_retry_and_purge_lifecycle() {
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn ready_uses_ping_and_run_session_lease_wakes_on_events() {
+    let (base_url, handle) = start_server().await;
+    let client = client(&base_url);
+    let http = reqwest::Client::new();
+
+    // /ready succeeds both empty and after completed rows exist.
+    let res = http
+        .get(format!("{base_url}/ready"))
+        .send()
+        .await
+        .expect("ready");
+    assert_eq!(res.status(), reqwest::StatusCode::OK);
+
+    // 1. Wake on submit.
+    let lease_url = format!("{base_url}/v1/worker/run-sessions/lease");
+    let lease_http = http.clone();
+    let lease_task = tokio::spawn(async move {
+        let start = Instant::now();
+        let resp = lease_http
+            .post(&lease_url)
+            .bearer_auth("test-token")
+            .header("x-tenant-id", "test-tenant")
+            .json(&json!({
+                "worker_id": "w-notify",
+                "lease_ms": 5000,
+                "wait_ms": 5000
+            }))
+            .send()
+            .await
+            .expect("lease request");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        let body: Option<kasitek_execution_contracts::Lease> =
+            resp.json().await.expect("lease json");
+        (body.expect("lease"), start.elapsed())
+    });
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let submit_at = Instant::now();
+    client
+        .submit(&submit("notify-submit"))
+        .await
+        .expect("submit");
+    let (lease, _total) = lease_task.await.expect("join");
+    let wake_latency = submit_at.elapsed();
+    assert_eq!(lease.execution_id, ExecutionId::from("notify-submit"));
+    assert!(
+        wake_latency < Duration::from_millis(150),
+        "expected fast wakeup on submit, got {wake_latency:?}"
+    );
+
+    // 2. Wake on signal resolving a wait.
+    client
+        .suspend(
+            &lease,
+            &StepKey::from("wait-sig"),
+            &WaitKind::Signal {
+                name: "go".to_owned(),
+            },
+        )
+        .await
+        .expect("suspend signal");
+
+    let lease_url2 = format!("{base_url}/v1/worker/run-sessions/lease");
+    let lease_http2 = http.clone();
+    let lease_task2 = tokio::spawn(async move {
+        let resp = lease_http2
+            .post(&lease_url2)
+            .bearer_auth("test-token")
+            .header("x-tenant-id", "test-tenant")
+            .json(&json!({
+                "worker_id": "w-notify",
+                "lease_ms": 5000,
+                "wait_ms": 5000
+            }))
+            .send()
+            .await
+            .expect("lease request");
+        resp.json::<Option<kasitek_execution_contracts::Lease>>()
+            .await
+            .expect("lease json")
+            .expect("lease after signal")
+    });
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let signal_at = Instant::now();
+    client
+        .signal(
+            &ExecutionId::from("notify-submit"),
+            "go",
+            json!({ "ok": true }),
+        )
+        .await
+        .expect("signal");
+    let lease2 = lease_task2.await.expect("join");
+    let signal_wake = signal_at.elapsed();
+    assert_eq!(lease2.execution_id, ExecutionId::from("notify-submit"));
+    assert!(
+        signal_wake < Duration::from_millis(150),
+        "expected fast wakeup on signal, got {signal_wake:?}"
+    );
+
+    // 3. Wake on admin_tick firing a timer.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    client
+        .suspend(
+            &lease2,
+            &StepKey::from("wait-timer"),
+            &WaitKind::Timer {
+                deadline: kasitek_execution_contracts::Timestamp::from_millis(
+                    now_ms.saturating_sub(1),
+                ),
+            },
+        )
+        .await
+        .expect("suspend timer");
+
+    let lease_url3 = format!("{base_url}/v1/worker/run-sessions/lease");
+    let lease_http3 = http.clone();
+    let lease_task3 = tokio::spawn(async move {
+        let resp = lease_http3
+            .post(&lease_url3)
+            .bearer_auth("test-token")
+            .header("x-tenant-id", "test-tenant")
+            .json(&json!({
+                "worker_id": "w-notify",
+                "lease_ms": 5000,
+                "wait_ms": 5000
+            }))
+            .send()
+            .await
+            .expect("lease request");
+        resp.json::<Option<kasitek_execution_contracts::Lease>>()
+            .await
+            .expect("lease json")
+            .expect("lease after tick")
+    });
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let tick_at = Instant::now();
+    client.tick().await.expect("tick");
+    let lease3 = lease_task3.await.expect("join");
+    let tick_wake = tick_at.elapsed();
+    assert_eq!(lease3.execution_id, ExecutionId::from("notify-submit"));
+    assert!(
+        tick_wake < Duration::from_millis(150),
+        "expected fast wakeup on tick, got {tick_wake:?}"
+    );
+
+    client
+        .complete(&lease3, &json!({}))
+        .await
+        .expect("complete");
+    let res2 = http
+        .get(format!("{base_url}/ready"))
+        .send()
+        .await
+        .expect("ready after complete");
+    assert_eq!(res2.status(), reqwest::StatusCode::OK);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn built_in_ticker_advances_timers_without_admin_tick() {
+    let (base_url, handle) = start_server_with(ServerConfig {
+        auth_token: Some("test-token".to_owned()),
+        tenant_id: "test-tenant".to_owned(),
+        tick_interval_ms: 50,
+        ..ServerConfig::default()
+    })
+    .await;
+    let client = client(&base_url);
+
+    let id = ExecutionId::from("auto-tick-1");
+    client.submit(&submit("auto-tick-1")).await.expect("submit");
+    let lease = client
+        .lease(&WorkerId::from("worker-1"), 5_000)
+        .await
+        .expect("lease")
+        .expect("work");
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as u64;
+    client
+        .suspend(
+            &lease,
+            &StepKey::from("short-timer"),
+            &WaitKind::Timer {
+                deadline: kasitek_execution_contracts::Timestamp::from_millis(now_ms + 80),
+            },
+        )
+        .await
+        .expect("suspend timer");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let exec = client.get(&id).await.expect("get");
+        if exec.status == kasitek_execution_contracts::ExecutionStatus::Ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "built-in ticker did not fire timer in time; status={:?}",
+            exec.status
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    handle.abort();
+}

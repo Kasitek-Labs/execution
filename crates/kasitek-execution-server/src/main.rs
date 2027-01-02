@@ -14,6 +14,8 @@
 //!   has multiple keys)
 //! - `ENGINE_REDACT_PATTERNS` (optional; comma-separated extra regexes)
 //! - `ENGINE_RATE_LIMIT_PER_MINUTE` (default `600`; `0` disables the limit)
+//! - `ENGINE_TICK_INTERVAL_MS` (default `2000`; `0` disables the built-in ticker)
+//! - `ENGINE_PURGE_RETENTION_DAYS` (default `0`; `0` disables hourly terminal purge)
 //! - `ENGINE_TLS_CERT` / `ENGINE_TLS_KEY` (optional; enable TLS)
 //! - `ENGINE_TLS_CLIENT_CA` (optional; with cert/key, require client
 //!   certificates chaining to this CA — mTLS)
@@ -41,6 +43,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(600);
+    let tick_interval_ms = std::env::var("ENGINE_TICK_INTERVAL_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(2_000);
+    let purge_retention_days = std::env::var("ENGINE_PURGE_RETENTION_DAYS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
     let redact_patterns = std::env::var("ENGINE_REDACT_PATTERNS")
         .map(|value| {
             value
@@ -74,6 +84,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tenant_active_key_id,
             redact_patterns,
             rate_limit_per_minute,
+            tick_interval_ms,
+            purge_retention_days,
         },
     )?;
     eprintln!("kasitek-execution-server listening on {addr}");
