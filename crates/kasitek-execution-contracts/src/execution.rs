@@ -562,6 +562,60 @@ impl Execution {
         self.status.is_terminal()
     }
 
+    /// Earliest timestamp at which [`Self::tick`] can transition this execution.
+    ///
+    /// Returns `None` for paused, terminal, or indefinitely waiting executions
+    /// (such as signal/child waits or approvals with no pending reminder/escalation).
+    #[must_use]
+    pub fn next_wake_at(&self) -> Option<Timestamp> {
+        if self.paused || self.is_terminal() {
+            return None;
+        }
+        let mut next: Option<Timestamp> = None;
+        let mut consider = |ts: Timestamp| {
+            next = Some(match next {
+                Some(current) => current.min(ts),
+                None => ts,
+            });
+        };
+
+        if self.status == ExecutionStatus::Running {
+            if let Some(attempt) = &self.current_attempt {
+                consider(attempt.lease_expires_at);
+            }
+        }
+        if self.status == ExecutionStatus::RetryWaiting {
+            if let Some(next_attempt_at) = self.next_attempt_at {
+                consider(next_attempt_at);
+            }
+        }
+        if self.status == ExecutionStatus::Waiting {
+            if let Some(wait) = &self.wait {
+                match &wait.kind {
+                    WaitKind::Timer { deadline } => consider(*deadline),
+                    WaitKind::Approval {
+                        reminder_at,
+                        escalate_at,
+                        ..
+                    } => {
+                        if !wait.reminder_sent {
+                            if let Some(at) = reminder_at {
+                                consider(*at);
+                            }
+                        }
+                        if !wait.escalated {
+                            if let Some(at) = escalate_at {
+                                consider(*at);
+                            }
+                        }
+                    }
+                    WaitKind::Signal { .. } | WaitKind::Child { .. } => {}
+                }
+            }
+        }
+        next
+    }
+
     /// Lease this execution to a worker.
     pub fn lease(
         &mut self,

@@ -18,22 +18,24 @@ use futures_util::stream;
 use hmac::{Hmac, KeyInit, Mac};
 use kasitek_execution_contracts::{
     negotiate_protocol, Budget, DeployImpact, EngineError, Execution, ExecutionError,
-    ExecutionEvent, ExecutionId, JsonValue, Lease, ProtocolInfo, StepContract, StepInput, StepKey,
-    StepKind, SubmitExecution, SuspendOutcome, WaitId, WaitKind, WaitResolution, WorkerId,
-    WorkloadContract,
+    ExecutionEvent, ExecutionId, ExecutionStatus, JsonValue, Lease, ProtocolInfo, StepContract,
+    StepInput, StepKey, StepKind, SubmitExecution, SuspendOutcome, Timestamp, WaitId, WaitKind,
+    WaitResolution, WorkerId, WorkloadContract,
 };
-use kasitek_execution_core::{Engine, Store};
-use kasitek_execution_store_postgres::PgStore;
+use kasitek_execution_core::{Clock, Engine, Store, SystemClock};
+use kasitek_execution_store_postgres::{PgStore, PURGE_LOCK_KEY, TICK_LOCK_KEY};
 use kasitek_execution_store_sqlite::SqliteStore;
 use payload::PayloadCodec;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
+use tokio::sync::Notify;
 use tower::limit::ConcurrencyLimitLayer;
 
 /// Store selected by the server binary.
@@ -61,6 +63,30 @@ impl ServerStore {
                 .purge_terminal_before(before)
                 .map(|count| u64::try_from(count).unwrap_or(u64::MAX)),
             Self::Postgres(store) => store.purge_terminal_before(before).await,
+        }
+    }
+
+    /// Spawn a background `LISTEN execution_ready` task when backed by PostgreSQL.
+    pub fn spawn_ready_listener(&self, notify: Arc<Notify>) -> Option<tokio::task::JoinHandle<()>> {
+        match self {
+            Self::Sqlite(_) => None,
+            Self::Postgres(store) => Some(store.spawn_ready_listener(notify)),
+        }
+    }
+
+    /// Run `work` while holding a distributed advisory lock when backed by PostgreSQL.
+    pub async fn try_with_advisory_lock<F, Fut, T>(
+        &self,
+        lock_key: i64,
+        work: F,
+    ) -> Result<Option<T>, EngineError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, EngineError>>,
+    {
+        match self {
+            Self::Sqlite(_) => work().await.map(Some),
+            Self::Postgres(store) => store.try_with_advisory_lock(lock_key, work).await,
         }
     }
 }
@@ -107,10 +133,46 @@ impl Store for ServerStore {
         }
     }
 
+    async fn ping(&self) -> Result<(), EngineError> {
+        match self {
+            Self::Sqlite(store) => store.ping().await,
+            Self::Postgres(store) => store.ping().await,
+        }
+    }
+
     async fn list(&self) -> Result<Vec<Execution>, EngineError> {
         match self {
             Self::Sqlite(store) => store.list().await,
             Self::Postgres(store) => store.list().await,
+        }
+    }
+
+    async fn list_due_ids(
+        &self,
+        now: Timestamp,
+        limit: usize,
+    ) -> Result<Vec<ExecutionId>, EngineError> {
+        match self {
+            Self::Sqlite(store) => store.list_due_ids(now, limit).await,
+            Self::Postgres(store) => store.list_due_ids(now, limit).await,
+        }
+    }
+
+    async fn list_by_parent(&self, parent_id: &ExecutionId) -> Result<Vec<Execution>, EngineError> {
+        match self {
+            Self::Sqlite(store) => store.list_by_parent(parent_id).await,
+            Self::Postgres(store) => store.list_by_parent(parent_id).await,
+        }
+    }
+
+    async fn list_active_by_workload(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Vec<Execution>, EngineError> {
+        match self {
+            Self::Sqlite(store) => store.list_active_by_workload(workload, version).await,
+            Self::Postgres(store) => store.list_active_by_workload(workload, version).await,
         }
     }
 
@@ -172,6 +234,10 @@ pub struct ServerConfig {
     pub redact_patterns: Vec<String>,
     /// Process-wide authorized requests per minute. `0` disables the limit.
     pub rate_limit_per_minute: u32,
+    /// Built-in ticker interval in milliseconds. `0` disables the background ticker.
+    pub tick_interval_ms: u64,
+    /// Hourly retention purge cutoff in days for terminal executions. `0` disables purging.
+    pub purge_retention_days: u64,
 }
 
 impl Default for ServerConfig {
@@ -185,6 +251,18 @@ impl Default for ServerConfig {
             tenant_active_key_id: None,
             redact_patterns: Vec::new(),
             rate_limit_per_minute: 600,
+            tick_interval_ms: 0,
+            purge_retention_days: 0,
+        }
+    }
+}
+
+struct BackgroundTasks(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for BackgroundTasks {
+    fn drop(&mut self) {
+        for handle in &self.0 {
+            handle.abort();
         }
     }
 }
@@ -219,7 +297,9 @@ pub struct AppState {
     pub config: ServerConfig,
     pub metrics: Arc<Metrics>,
     pub payload: Arc<PayloadCodec>,
+    pub ready_notify: Arc<Notify>,
     rate: Arc<StdMutex<RateWindow>>,
+    _background: Arc<BackgroundTasks>,
 }
 
 impl AppState {
@@ -232,13 +312,92 @@ impl AppState {
             )?,
             _ => PayloadCodec::new(config.tenant_key.as_deref(), &config.redact_patterns)?,
         };
+        let engine = Arc::new(engine);
+        let ready_notify = Arc::new(Notify::new());
+        let mut tasks = Vec::new();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            if let Some(handle) = engine
+                .store()
+                .spawn_ready_listener(Arc::clone(&ready_notify))
+            {
+                tasks.push(handle);
+            }
+            if config.tick_interval_ms > 0 {
+                let tick_engine = Arc::clone(&engine);
+                let tick_notify = Arc::clone(&ready_notify);
+                let interval = Duration::from_millis(config.tick_interval_ms);
+                tasks.push(tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(interval).await;
+                        match tick_engine
+                            .store()
+                            .try_with_advisory_lock(TICK_LOCK_KEY, || tick_engine.tick())
+                            .await
+                        {
+                            Ok(Some(events)) => {
+                                if events_become_ready(&events) {
+                                    tick_notify.notify_waiters();
+                                }
+                            }
+                            Ok(None) => {}
+                            Err(error) => {
+                                tracing::warn!(%error, "background tick failed");
+                            }
+                        }
+                    }
+                }));
+            }
+            if config.purge_retention_days > 0 {
+                let purge_engine = Arc::clone(&engine);
+                let retention_ms = config.purge_retention_days.saturating_mul(86_400_000);
+                tasks.push(tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                        let now_ms = SystemClock.now().as_millis();
+                        let before = Timestamp::from_millis(now_ms.saturating_sub(retention_ms));
+                        match purge_engine
+                            .store()
+                            .try_with_advisory_lock(PURGE_LOCK_KEY, || {
+                                purge_engine.store().purge_terminal_before(before)
+                            })
+                            .await
+                        {
+                            Ok(Some(purged)) if purged > 0 => {
+                                tracing::info!(purged, "purged expired terminal executions");
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                tracing::warn!(%error, "background retention purge failed");
+                            }
+                        }
+                    }
+                }));
+            }
+        }
         Ok(Self {
-            engine: Arc::new(engine),
+            engine,
             config,
             metrics: Arc::new(Metrics::default()),
             payload: Arc::new(payload),
+            ready_notify,
             rate: Arc::new(StdMutex::new(RateWindow::default())),
+            _background: Arc::new(BackgroundTasks(tasks)),
         })
+    }
+}
+
+fn events_become_ready(events: &[ExecutionEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            ExecutionEvent::Ready { .. } | ExecutionEvent::WaitResolved { .. }
+        )
+    })
+}
+
+fn notify_if_ready(state: &AppState, execution: &Execution) {
+    if execution.status == ExecutionStatus::Ready && !execution.paused {
+        state.ready_notify.notify_waiters();
     }
 }
 
@@ -390,9 +549,9 @@ async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
 async fn ready(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
     let engine = &state.engine;
     engine
-        .list()
+        .ping()
         .await
-        .map(|_| StatusCode::OK)
+        .map(|()| StatusCode::OK)
         .map_err(ApiError::from)
 }
 
@@ -463,10 +622,9 @@ async fn submit(
     command.input = state.payload.redact(command.input);
     state.metrics.executions.fetch_add(1, Ordering::Relaxed);
     let engine = &state.engine;
-    Ok(Json(reveal_execution(
-        &state,
-        engine.submit(command).await?,
-    )?))
+    let execution = engine.submit(command).await?;
+    notify_if_ready(&state, &execution);
+    Ok(Json(reveal_execution(&state, execution)?))
 }
 
 async fn list_executions(
@@ -543,10 +701,9 @@ async fn resume(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let engine = &state.engine;
-    Ok(Json(reveal_execution(
-        &state,
-        engine.resume(&ExecutionId::from(id.as_str())).await?,
-    )?))
+    let execution = engine.resume(&ExecutionId::from(id.as_str())).await?;
+    notify_if_ready(&state, &execution);
+    Ok(Json(reveal_execution(&state, execution)?))
 }
 
 async fn retry_execution(
@@ -556,10 +713,9 @@ async fn retry_execution(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let engine = &state.engine;
-    Ok(Json(reveal_execution(
-        &state,
-        engine.retry(&ExecutionId::from(id.as_str())).await?,
-    )?))
+    let execution = engine.retry(&ExecutionId::from(id.as_str())).await?;
+    notify_if_ready(&state, &execution);
+    Ok(Json(reveal_execution(&state, execution)?))
 }
 
 async fn purge_execution(
@@ -581,15 +737,15 @@ async fn signal(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let engine = &state.engine;
-    Ok(Json(
-        engine
-            .signal(
-                &ExecutionId::from(id.as_str()),
-                request.name,
-                request.payload,
-            )
-            .await?,
-    ))
+    let execution = engine
+        .signal(
+            &ExecutionId::from(id.as_str()),
+            request.name,
+            request.payload,
+        )
+        .await?;
+    notify_if_ready(&state, &execution);
+    Ok(Json(execution))
 }
 
 async fn events(
@@ -631,15 +787,15 @@ async fn resolve_wait(
 ) -> Result<Json<Execution>, ApiError> {
     authorize(&state, &headers)?;
     let engine = &state.engine;
-    Ok(Json(
-        engine
-            .resolve_wait(
-                &ExecutionId::from(id.as_str()),
-                &WaitId::from(wait_id.as_str()),
-                resolution,
-            )
-            .await?,
-    ))
+    let execution = engine
+        .resolve_wait(
+            &ExecutionId::from(id.as_str()),
+            &WaitId::from(wait_id.as_str()),
+            resolution,
+        )
+        .await?;
+    notify_if_ready(&state, &execution);
+    Ok(Json(execution))
 }
 
 async fn reassign_version(
@@ -712,12 +868,11 @@ async fn submit_child(
     command.input = state.payload.redact(command.input);
     state.metrics.executions.fetch_add(1, Ordering::Relaxed);
     let engine = &state.engine;
-    Ok(Json(reveal_execution(
-        &state,
-        engine
-            .submit_child(&ExecutionId::from(id.as_str()), command)
-            .await?,
-    )?))
+    let execution = engine
+        .submit_child(&ExecutionId::from(id.as_str()), command)
+        .await?;
+    notify_if_ready(&state, &execution);
+    Ok(Json(reveal_execution(&state, execution)?))
 }
 
 async fn submit_child_reserved(
@@ -731,12 +886,11 @@ async fn submit_child_reserved(
     command.input = state.payload.redact(command.input);
     state.metrics.executions.fetch_add(1, Ordering::Relaxed);
     let engine = &state.engine;
-    Ok(Json(reveal_execution(
-        &state,
-        engine
-            .submit_child_with_budget(&ExecutionId::from(id.as_str()), command, request.budget)
-            .await?,
-    )?))
+    let execution = engine
+        .submit_child_with_budget(&ExecutionId::from(id.as_str()), command, request.budget)
+        .await?;
+    notify_if_ready(&state, &execution);
+    Ok(Json(reveal_execution(&state, execution)?))
 }
 
 async fn children(
@@ -864,6 +1018,10 @@ async fn worker_run_session_lease(
     authorize_worker(&state, &headers, "POST", "/v1/worker/run-sessions/lease")?;
     let deadline = Instant::now() + Duration::from_millis(request.wait_ms.min(30_000));
     loop {
+        // Register before checking for work so notifications fired during lease() are not lost.
+        let notified = state.ready_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         let lease = {
             let engine = &state.engine;
             engine
@@ -874,10 +1032,15 @@ async fn worker_run_session_lease(
             state.metrics.leases.fetch_add(1, Ordering::Relaxed);
             return Ok(Json(lease));
         }
-        if request.wait_ms == 0 || Instant::now() >= deadline {
+        let now = Instant::now();
+        if request.wait_ms == 0 || now >= deadline {
             return Ok(Json(None));
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        let wait_for = (deadline - now).min(Duration::from_secs(5));
+        tokio::select! {
+            () = &mut notified => {}
+            () = tokio::time::sleep(wait_for) => {}
+        }
     }
 }
 
@@ -1124,7 +1287,11 @@ async fn admin_tick(
 ) -> Result<Json<Vec<ExecutionEvent>>, ApiError> {
     authorize(&state, &headers)?;
     let engine = &state.engine;
-    Ok(Json(engine.tick().await?))
+    let events = engine.tick().await?;
+    if events_become_ready(&events) {
+        state.ready_notify.notify_waiters();
+    }
+    Ok(Json(events))
 }
 
 async fn admin_purge(

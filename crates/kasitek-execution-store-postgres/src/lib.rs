@@ -6,12 +6,24 @@
 
 use async_trait::async_trait;
 use kasitek_execution_contracts::{
-    EngineError, Execution, ExecutionEvent, ExecutionId, Lease, Timestamp, WorkerId,
-    WorkloadContract,
+    EngineError, Execution, ExecutionEvent, ExecutionId, ExecutionStatus, JsonValue, Lease,
+    StepKey, Timestamp, Wait, WorkerId, WorkloadContract,
 };
 use kasitek_execution_core::Store;
-use sqlx::postgres::{PgPool, PgPoolOptions, Postgres};
+use sqlx::postgres::{PgListener, PgPool, PgPoolOptions, Postgres};
 use sqlx::Transaction;
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Notify;
+
+/// PostgreSQL `LISTEN`/`NOTIFY` channel signaled whenever an execution becomes ready.
+pub const READY_NOTIFY_CHANNEL: &str = "execution_ready";
+/// Advisory lock key guarding the background ticker across replicas.
+pub const TICK_LOCK_KEY: i64 = 4_815_162_343;
+/// Advisory lock key guarding the background retention purge across replicas.
+pub const PURGE_LOCK_KEY: i64 = 4_815_162_344;
 
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS executions (
@@ -23,6 +35,9 @@ CREATE TABLE IF NOT EXISTS executions (
     created_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL,
     paused BOOLEAN NOT NULL,
+    next_wake_at BIGINT,
+    parent_id TEXT,
+    event_seq BIGINT NOT NULL DEFAULT 0,
     state_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_executions_ready
@@ -111,13 +126,147 @@ impl PgStore {
             .execute(&mut *connection)
             .await
             .map_err(sql_error)?;
-        let result = sqlx::raw_sql(SCHEMA).execute(&mut *connection).await;
+        let result = self.run_migrations(&mut connection).await;
         let unlock = sqlx::query("SELECT pg_advisory_unlock(4815162342)")
             .execute(&mut *connection)
             .await;
-        result.map_err(sql_error)?;
+        result?;
         unlock.map_err(sql_error)?;
         Ok(())
+    }
+
+    async fn run_migrations(
+        &self,
+        connection: &mut sqlx::pool::PoolConnection<Postgres>,
+    ) -> Result<(), EngineError> {
+        sqlx::raw_sql(SCHEMA)
+            .execute(&mut **connection)
+            .await
+            .map_err(sql_error)?;
+        sqlx::raw_sql(
+            r#"
+            ALTER TABLE executions ADD COLUMN IF NOT EXISTS next_wake_at BIGINT;
+            ALTER TABLE executions ADD COLUMN IF NOT EXISTS parent_id TEXT;
+            ALTER TABLE executions ADD COLUMN IF NOT EXISTS event_seq BIGINT NOT NULL DEFAULT 0;
+            CREATE INDEX IF NOT EXISTS idx_executions_due
+                ON executions(next_wake_at)
+                WHERE paused = false AND next_wake_at IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_executions_ready_partial
+                ON executions(created_at, id)
+                WHERE status = 'ready' AND paused = false;
+            CREATE INDEX IF NOT EXISTS idx_executions_parent
+                ON executions(parent_id)
+                WHERE parent_id IS NOT NULL;
+            "#,
+        )
+        .execute(&mut **connection)
+        .await
+        .map_err(sql_error)?;
+
+        sqlx::query(
+            "UPDATE executions e
+             SET event_seq = COALESCE(
+                 (SELECT MAX(ev.sequence) FROM events ev WHERE ev.execution_id = e.id),
+                 0
+             )
+             WHERE e.event_seq = 0
+               AND EXISTS (SELECT 1 FROM events ev WHERE ev.execution_id = e.id)",
+        )
+        .execute(&mut **connection)
+        .await
+        .map_err(sql_error)?;
+
+        sqlx::query(
+            "UPDATE executions
+             SET parent_id = state_json::jsonb->>'parent_id'
+             WHERE parent_id IS NULL
+               AND (state_json::jsonb->>'parent_id') IS NOT NULL",
+        )
+        .execute(&mut **connection)
+        .await
+        .map_err(sql_error)?;
+
+        let active_rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, state_json FROM executions
+             WHERE status NOT IN ('completed', 'failed', 'cancelled')
+               AND paused = false
+               AND next_wake_at IS NULL",
+        )
+        .fetch_all(&mut **connection)
+        .await
+        .map_err(sql_error)?;
+        for (id, state_json) in active_rows {
+            let execution = parse_execution(&state_json)?;
+            if let Some(wake_at) = execution.next_wake_at() {
+                sqlx::query("UPDATE executions SET next_wake_at = $2 WHERE id = $1")
+                    .bind(&id)
+                    .bind(timestamp_i64(wake_at))
+                    .execute(&mut **connection)
+                    .await
+                    .map_err(sql_error)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Spawn a background `LISTEN execution_ready` task that wakes `notify`.
+    pub fn spawn_ready_listener(&self, notify: Arc<Notify>) -> tokio::task::JoinHandle<()> {
+        let pool = self.pool.clone();
+        tokio::spawn(async move {
+            let mut backoff = Duration::from_millis(500);
+            loop {
+                match PgListener::connect_with(&pool).await {
+                    Ok(mut listener) => {
+                        if listener.listen(READY_NOTIFY_CHANNEL).await.is_err() {
+                            tokio::time::sleep(backoff).await;
+                            backoff = (backoff * 2).min(Duration::from_secs(5));
+                            continue;
+                        }
+                        backoff = Duration::from_millis(500);
+                        // Wake waiters after (re)connect in case a notify fired while disconnected.
+                        notify.notify_waiters();
+                        while listener.recv().await.is_ok() {
+                            notify.notify_waiters();
+                        }
+                    }
+                    Err(_) => {
+                        tokio::time::sleep(backoff).await;
+                        backoff = (backoff * 2).min(Duration::from_secs(5));
+                    }
+                }
+            }
+        })
+    }
+
+    /// Run `work` while holding a session-level PostgreSQL advisory lock.
+    ///
+    /// Returns `Ok(None)` immediately if another replica holds the lock.
+    pub async fn try_with_advisory_lock<F, Fut, T>(
+        &self,
+        lock_key: i64,
+        work: F,
+    ) -> Result<Option<T>, EngineError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<T, EngineError>>,
+    {
+        let mut connection = self.pool.acquire().await.map_err(sql_error)?;
+        let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(lock_key)
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(sql_error)?;
+        if !acquired {
+            return Ok(None);
+        }
+        let result = work().await;
+        let unlock = sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(lock_key)
+            .execute(&mut *connection)
+            .await;
+        let value = result?;
+        unlock.map_err(sql_error)?;
+        Ok(Some(value))
     }
 
     /// Clear all engine tables. Test and local-development only.
@@ -210,7 +359,7 @@ impl Store for PgStore {
                 execution.id
             )));
         }
-        save_execution(&mut tx, &execution, &events).await?;
+        save_execution(&mut tx, &execution, &events, &SaveBaseline::for_insert()).await?;
         tx.commit().await.map_err(sql_error)?;
         Ok(())
     }
@@ -229,18 +378,19 @@ impl Store for PgStore {
         T: Send,
     {
         let mut tx = self.pool.begin().await.map_err(sql_error)?;
-        let state_json: Option<String> =
-            sqlx::query_scalar("SELECT state_json FROM executions WHERE id = $1 FOR UPDATE")
+        let row: Option<(String, i64)> =
+            sqlx::query_as("SELECT state_json, event_seq FROM executions WHERE id = $1 FOR UPDATE")
                 .bind(id.as_str())
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(sql_error)?;
-        let mut execution = state_json
-            .map(|json| parse_execution(&json))
-            .transpose()?
-            .ok_or_else(|| EngineError::NotFound(id.to_string()))?;
+        let Some((state_json, event_seq)) = row else {
+            return Err(EngineError::NotFound(id.to_string()));
+        };
+        let mut execution = parse_execution(&state_json)?;
+        let baseline = SaveBaseline::from_execution(&execution, event_seq);
         let (result, events) = update(&mut execution)?;
-        save_execution(&mut tx, &execution, &events).await?;
+        save_execution(&mut tx, &execution, &events, &baseline).await?;
         tx.commit().await.map_err(sql_error)?;
         Ok((result, events))
     }
@@ -254,12 +404,76 @@ impl Store for PgStore {
             .map(|value: Option<String>| value.map(ExecutionId::from))
     }
 
+    async fn ping(&self) -> Result<(), EngineError> {
+        let _: i32 = sqlx::query_scalar("SELECT 1")
+            .fetch_one(&self.pool)
+            .await
+            .map_err(sql_error)?;
+        Ok(())
+    }
+
     async fn list(&self) -> Result<Vec<Execution>, EngineError> {
         let rows: Vec<String> =
             sqlx::query_scalar("SELECT state_json FROM executions ORDER BY created_at ASC, id ASC")
                 .fetch_all(&self.pool)
                 .await
                 .map_err(sql_error)?;
+        rows.into_iter()
+            .map(|json| parse_execution(&json))
+            .collect()
+    }
+
+    async fn list_due_ids(
+        &self,
+        now: Timestamp,
+        limit: usize,
+    ) -> Result<Vec<ExecutionId>, EngineError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM executions
+             WHERE paused = false AND next_wake_at IS NOT NULL AND next_wake_at <= $1
+             ORDER BY next_wake_at ASC, id ASC
+             LIMIT $2",
+        )
+        .bind(timestamp_i64(now))
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(sql_error)?;
+        Ok(ids.into_iter().map(ExecutionId::from).collect())
+    }
+
+    async fn list_by_parent(&self, parent_id: &ExecutionId) -> Result<Vec<Execution>, EngineError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT state_json FROM executions
+             WHERE parent_id = $1
+             ORDER BY created_at ASC, id ASC",
+        )
+        .bind(parent_id.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(sql_error)?;
+        rows.into_iter()
+            .map(|json| parse_execution(&json))
+            .collect()
+    }
+
+    async fn list_active_by_workload(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Vec<Execution>, EngineError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT state_json FROM executions
+             WHERE status NOT IN ('completed', 'failed', 'cancelled')
+               AND workload_name = $1
+               AND workload_version = $2
+             ORDER BY created_at ASC, id ASC",
+        )
+        .bind(workload)
+        .bind(version)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(sql_error)?;
         rows.into_iter()
             .map(|json| parse_execution(&json))
             .collect()
@@ -277,8 +491,8 @@ impl Store for PgStore {
         // SKIP LOCKED past all of them and spuriously receive no work.
         let mut excluded: Vec<String> = Vec::new();
         loop {
-            let candidate: Option<String> = sqlx::query_scalar(
-                "SELECT id FROM executions
+            let candidate: Option<(String, String, i64)> = sqlx::query_as(
+                "SELECT id, state_json, event_seq FROM executions
                  WHERE status = 'ready' AND paused = false AND NOT (id = ANY($1))
                  ORDER BY created_at ASC, id ASC
                  LIMIT 1
@@ -288,21 +502,11 @@ impl Store for PgStore {
             .fetch_optional(&mut *tx)
             .await
             .map_err(sql_error)?;
-            let Some(id) = candidate else {
+            let Some((id, json, event_seq)) = candidate else {
                 break;
             };
-            let execution_id = ExecutionId::from(id.clone());
-            let state_json: Option<String> =
-                sqlx::query_scalar("SELECT state_json FROM executions WHERE id = $1")
-                    .bind(execution_id.as_str())
-                    .fetch_optional(&mut *tx)
-                    .await
-                    .map_err(sql_error)?;
-            let Some(json) = state_json else {
-                excluded.push(id);
-                continue;
-            };
             let mut execution = parse_execution(&json)?;
+            let baseline = SaveBaseline::from_execution(&execution, event_seq);
             match execution.lease(worker.clone(), now, lease_ms) {
                 Ok(lease) => {
                     let event = ExecutionEvent::Leased {
@@ -313,7 +517,8 @@ impl Store for PgStore {
                         expires_at: lease.expires_at,
                         at: now,
                     };
-                    save_execution(&mut tx, &execution, std::slice::from_ref(&event)).await?;
+                    save_execution(&mut tx, &execution, std::slice::from_ref(&event), &baseline)
+                        .await?;
                     tx.commit().await.map_err(sql_error)?;
                     return Ok(Some((lease, vec![event])));
                 }
@@ -407,17 +612,59 @@ async fn load_execution(pool: &PgPool, id: &ExecutionId) -> Result<Option<Execut
     state_json.map(|json| parse_execution(&json)).transpose()
 }
 
+struct SaveBaseline {
+    is_insert: bool,
+    event_seq: i64,
+    existing_step_keys: HashSet<StepKey>,
+    existing_attempts_len: usize,
+    prev_wait: Option<Wait>,
+    prev_signals: BTreeMap<String, VecDeque<JsonValue>>,
+    prev_idempotency_key: Option<String>,
+}
+
+impl SaveBaseline {
+    fn for_insert() -> Self {
+        Self {
+            is_insert: true,
+            event_seq: 0,
+            existing_step_keys: HashSet::new(),
+            existing_attempts_len: 0,
+            prev_wait: None,
+            prev_signals: BTreeMap::new(),
+            prev_idempotency_key: None,
+        }
+    }
+
+    fn from_execution(execution: &Execution, event_seq: i64) -> Self {
+        Self {
+            is_insert: false,
+            event_seq,
+            existing_step_keys: execution.steps.keys().cloned().collect(),
+            existing_attempts_len: execution.attempts.len(),
+            prev_wait: execution.wait.clone(),
+            prev_signals: execution.pending_signals.clone(),
+            prev_idempotency_key: execution.idempotency_key.clone(),
+        }
+    }
+}
+
 async fn save_execution(
     tx: &mut Transaction<'_, Postgres>,
     execution: &Execution,
     events: &[ExecutionEvent],
+    baseline: &SaveBaseline,
 ) -> Result<(), EngineError> {
     let state_json = serde_json::to_string(execution).map_err(json_error)?;
+    let next_wake_at = execution.next_wake_at().map(timestamp_i64);
+    let parent_id = execution.parent_id.as_ref().map(ExecutionId::as_str);
+    let new_event_seq = baseline
+        .event_seq
+        .saturating_add(i64::try_from(events.len()).unwrap_or(i64::MAX));
     sqlx::query(
         "INSERT INTO executions
             (id, status, workload_name, workload_version, idempotency_key,
-             created_at, updated_at, paused, state_json)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             created_at, updated_at, paused, next_wake_at, parent_id, event_seq, state_json)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          ON CONFLICT (id) DO UPDATE SET
             status = EXCLUDED.status,
             workload_name = EXCLUDED.workload_name,
@@ -426,6 +673,9 @@ async fn save_execution(
             created_at = EXCLUDED.created_at,
             updated_at = EXCLUDED.updated_at,
             paused = EXCLUDED.paused,
+            next_wake_at = EXCLUDED.next_wake_at,
+            parent_id = EXCLUDED.parent_id,
+            event_seq = EXCLUDED.event_seq,
             state_json = EXCLUDED.state_json",
     )
     .bind(execution.id.as_str())
@@ -436,20 +686,24 @@ async fn save_execution(
     .bind(timestamp_i64(execution.created_at))
     .bind(timestamp_i64(execution.updated_at))
     .bind(execution.paused)
+    .bind(next_wake_at)
+    .bind(parent_id)
+    .bind(new_event_seq)
     .bind(state_json)
     .execute(&mut **tx)
     .await
     .map_err(sql_error)?;
 
+    // Committed steps are immutable; insert only newly added keys.
     for step in execution.steps.values() {
+        if baseline.existing_step_keys.contains(&step.key) {
+            continue;
+        }
         let record_json = serde_json::to_string(step).map_err(json_error)?;
         sqlx::query(
             "INSERT INTO steps (execution_id, step_key, kind, committed_at, record_json)
              VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (execution_id, step_key) DO UPDATE SET
-                kind = EXCLUDED.kind,
-                committed_at = EXCLUDED.committed_at,
-                record_json = EXCLUDED.record_json",
+             ON CONFLICT (execution_id, step_key) DO NOTHING",
         )
         .bind(execution.id.as_str())
         .bind(step.key.as_str())
@@ -461,14 +715,17 @@ async fn save_execution(
         .map_err(sql_error)?;
     }
 
-    for attempt in &execution.attempts {
+    // Attempt history is append-only; insert only newly appended records.
+    for attempt in execution
+        .attempts
+        .iter()
+        .skip(baseline.existing_attempts_len)
+    {
         let record_json = serde_json::to_string(attempt).map_err(json_error)?;
         sqlx::query(
             "INSERT INTO attempts (execution_id, attempt_id, started_at, record_json)
              VALUES ($1, $2, $3, $4)
-             ON CONFLICT (execution_id, attempt_id) DO UPDATE SET
-                started_at = EXCLUDED.started_at,
-                record_json = EXCLUDED.record_json",
+             ON CONFLICT (execution_id, attempt_id) DO NOTHING",
         )
         .bind(execution.id.as_str())
         .bind(attempt.attempt_id.as_str())
@@ -479,76 +736,84 @@ async fn save_execution(
         .map_err(sql_error)?;
     }
 
-    sqlx::query("DELETE FROM waits WHERE execution_id = $1")
-        .bind(execution.id.as_str())
-        .execute(&mut **tx)
-        .await
-        .map_err(sql_error)?;
-    if let Some(wait) = &execution.wait {
-        let wait_json = serde_json::to_string(wait).map_err(json_error)?;
-        sqlx::query("INSERT INTO waits (execution_id, wait_id, wait_json) VALUES ($1, $2, $3)")
-            .bind(execution.id.as_str())
-            .bind(wait.id.as_str())
-            .bind(wait_json)
-            .execute(&mut **tx)
-            .await
-            .map_err(sql_error)?;
-    }
-
-    sqlx::query("DELETE FROM signals WHERE execution_id = $1")
-        .bind(execution.id.as_str())
-        .execute(&mut **tx)
-        .await
-        .map_err(sql_error)?;
-    let mut signal_sequence = 0_i64;
-    for (name, queue) in &execution.pending_signals {
-        for (offset, payload) in queue.iter().enumerate() {
-            let payload_json = serde_json::to_string(payload).map_err(json_error)?;
-            sqlx::query(
-                "INSERT INTO signals (execution_id, sequence, name, payload_json)
-                 VALUES ($1, $2, $3, $4)",
-            )
-            .bind(execution.id.as_str())
-            .bind(signal_sequence + i64::try_from(offset).unwrap_or(i64::MAX))
-            .bind(name)
-            .bind(payload_json)
-            .execute(&mut **tx)
-            .await
-            .map_err(sql_error)?;
-        }
-        signal_sequence += i64::try_from(queue.len()).unwrap_or(i64::MAX);
-    }
-
-    if let Some(key) = execution.idempotency_key.as_deref() {
-        let existing: Option<String> =
-            sqlx::query_scalar("SELECT execution_id FROM idempotency_keys WHERE key = $1")
-                .bind(key)
-                .fetch_optional(&mut **tx)
+    if (baseline.is_insert && execution.wait.is_some())
+        || (!baseline.is_insert && execution.wait != baseline.prev_wait)
+    {
+        if !baseline.is_insert {
+            sqlx::query("DELETE FROM waits WHERE execution_id = $1")
+                .bind(execution.id.as_str())
+                .execute(&mut **tx)
                 .await
                 .map_err(sql_error)?;
-        match existing {
-            Some(existing) if existing != execution.id.as_str() => {
-                return Err(EngineError::IdempotencyConflict);
+        }
+        if let Some(wait) = &execution.wait {
+            let wait_json = serde_json::to_string(wait).map_err(json_error)?;
+            sqlx::query("INSERT INTO waits (execution_id, wait_id, wait_json) VALUES ($1, $2, $3)")
+                .bind(execution.id.as_str())
+                .bind(wait.id.as_str())
+                .bind(wait_json)
+                .execute(&mut **tx)
+                .await
+                .map_err(sql_error)?;
+        }
+    }
+
+    if (baseline.is_insert && !execution.pending_signals.is_empty())
+        || (!baseline.is_insert && execution.pending_signals != baseline.prev_signals)
+    {
+        if !baseline.is_insert {
+            sqlx::query("DELETE FROM signals WHERE execution_id = $1")
+                .bind(execution.id.as_str())
+                .execute(&mut **tx)
+                .await
+                .map_err(sql_error)?;
+        }
+        let mut signal_sequence = 0_i64;
+        for (name, queue) in &execution.pending_signals {
+            for (offset, payload) in queue.iter().enumerate() {
+                let payload_json = serde_json::to_string(payload).map_err(json_error)?;
+                sqlx::query(
+                    "INSERT INTO signals (execution_id, sequence, name, payload_json)
+                     VALUES ($1, $2, $3, $4)",
+                )
+                .bind(execution.id.as_str())
+                .bind(signal_sequence + i64::try_from(offset).unwrap_or(i64::MAX))
+                .bind(name)
+                .bind(payload_json)
+                .execute(&mut **tx)
+                .await
+                .map_err(sql_error)?;
             }
-            Some(_) => {}
-            None => {
-                sqlx::query("INSERT INTO idempotency_keys (key, execution_id) VALUES ($1, $2)")
+            signal_sequence += i64::try_from(queue.len()).unwrap_or(i64::MAX);
+        }
+    }
+
+    if execution.idempotency_key != baseline.prev_idempotency_key {
+        if let Some(key) = execution.idempotency_key.as_deref() {
+            let existing: Option<String> =
+                sqlx::query_scalar("SELECT execution_id FROM idempotency_keys WHERE key = $1")
                     .bind(key)
-                    .bind(execution.id.as_str())
-                    .execute(&mut **tx)
+                    .fetch_optional(&mut **tx)
                     .await
                     .map_err(sql_error)?;
+            match existing {
+                Some(existing) if existing != execution.id.as_str() => {
+                    return Err(EngineError::IdempotencyConflict);
+                }
+                Some(_) => {}
+                None => {
+                    sqlx::query("INSERT INTO idempotency_keys (key, execution_id) VALUES ($1, $2)")
+                        .bind(key)
+                        .bind(execution.id.as_str())
+                        .execute(&mut **tx)
+                        .await
+                        .map_err(sql_error)?;
+                }
             }
         }
     }
 
-    let next_sequence: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(sequence), 0) + 1 FROM events WHERE execution_id = $1",
-    )
-    .bind(execution.id.as_str())
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(sql_error)?;
+    let next_sequence = baseline.event_seq.saturating_add(1);
     for (offset, event) in events.iter().enumerate() {
         let event_json = serde_json::to_string(event).map_err(json_error)?;
         sqlx::query(
@@ -562,6 +827,14 @@ async fn save_execution(
         .execute(&mut **tx)
         .await
         .map_err(sql_error)?;
+    }
+
+    if execution.status == ExecutionStatus::Ready && !execution.paused {
+        sqlx::query("SELECT pg_notify($1, '')")
+            .bind(READY_NOTIFY_CHANNEL)
+            .execute(&mut **tx)
+            .await
+            .map_err(sql_error)?;
     }
 
     Ok(())

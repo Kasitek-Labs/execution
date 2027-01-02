@@ -8,7 +8,7 @@ use kasitek_execution_contracts::{
     StepKey, StepKind, StepRecord, SubmitExecution, SuspendOutcome, Usage, WaitId, WaitKind,
     WaitResolution, WorkerId, WorkloadContract,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// Maximum execution-tree depth.
 pub const MAX_EXECUTION_DEPTH: u32 = 8;
@@ -134,6 +134,10 @@ impl<S: Store> Engine<S> {
             .get(id)
             .await?
             .ok_or_else(|| EngineError::NotFound(id.to_string()))
+    }
+
+    pub async fn ping(&self) -> Result<(), EngineError> {
+        self.store.ping().await
     }
 
     pub async fn list(&self) -> Result<Vec<Execution>, EngineError> {
@@ -692,13 +696,7 @@ impl<S: Store> Engine<S> {
 
     /// Direct children of an execution.
     pub async fn children(&self, parent_id: &ExecutionId) -> Result<Vec<Execution>, EngineError> {
-        Ok(self
-            .store
-            .list()
-            .await?
-            .into_iter()
-            .filter(|execution| execution.parent_id.as_ref() == Some(parent_id))
-            .collect())
+        self.store.list_by_parent(parent_id).await
     }
 
     /// Set the execution budget.
@@ -833,16 +831,13 @@ impl<S: Store> Engine<S> {
         to_version: &str,
     ) -> Result<DeployImpact, EngineError> {
         let target = self.store.get_contract(workload, to_version).await?;
-        let executions = self.store.list().await?;
+        let executions = self
+            .store
+            .list_active_by_workload(workload, from_version)
+            .await?;
         let mut breaking = Vec::new();
         let mut safe = Vec::new();
         for execution in executions {
-            if execution.is_terminal()
-                || execution.workload.name != workload
-                || execution.workload.version != from_version
-            {
-                continue;
-            }
             let mut missing_steps = Vec::new();
             let mut changed_steps = Vec::new();
             for step in execution.steps.values() {
@@ -892,23 +887,40 @@ impl<S: Store> Engine<S> {
         })
     }
 
-    /// Advance every execution: timers, retries, and expired leases.
+    /// Advance due executions: timers, retries, and expired leases.
     pub async fn tick(&self) -> Result<Vec<ExecutionEvent>, EngineError> {
+        const BATCH_SIZE: usize = 256;
         let now = self.clock.now();
-        let executions = self.store.list().await?;
         let mut emitted = Vec::new();
-        for execution in executions {
-            if execution.is_terminal() {
-                continue;
+        let mut processed = HashSet::new();
+        loop {
+            let due_ids = self.store.list_due_ids(now, BATCH_SIZE).await?;
+            if due_ids.is_empty() {
+                break;
             }
-            let (events, _) = self
-                .store
-                .update(&execution.id, |current| {
-                    let events = current.tick(now)?;
-                    Ok((events.clone(), events))
-                })
-                .await?;
-            emitted.extend(events);
+            let batch_len = due_ids.len();
+            let mut progressed = false;
+            for id in due_ids {
+                if !processed.insert(id.clone()) {
+                    continue;
+                }
+                progressed = true;
+                match self
+                    .store
+                    .update(&id, |current| {
+                        let events = current.tick(now)?;
+                        Ok((events.clone(), events))
+                    })
+                    .await
+                {
+                    Ok((events, _)) => emitted.extend(events),
+                    Err(EngineError::NotFound(_)) => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            if !progressed || batch_len < BATCH_SIZE {
+                break;
+            }
         }
         self.push_events(emitted.clone());
         Ok(emitted)

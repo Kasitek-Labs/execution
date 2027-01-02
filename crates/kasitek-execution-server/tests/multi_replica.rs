@@ -14,6 +14,9 @@ use kasitek_execution_store_postgres::PgStore;
 use serde_json::json;
 use std::collections::HashSet;
 use tokio::net::TcpListener;
+use tokio::sync::Mutex;
+
+static TEST_LOCK: Mutex<()> = Mutex::const_new(());
 
 async fn start_replica(database_url: &str) -> (String, tokio::task::JoinHandle<()>) {
     let store = PgStore::connect(database_url).await.expect("pg connect");
@@ -50,7 +53,10 @@ fn submit(id: &str) -> SubmitExecution {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL"]
 async fn three_replicas_share_one_store_without_duplicate_leases() {
+    let _guard = TEST_LOCK.lock().await;
     let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let store = PgStore::connect(&database_url).await.expect("connect");
+    store.reset().await.expect("reset");
     let unique = format!(
         "mr-{}",
         std::time::SystemTime::now()
@@ -119,4 +125,67 @@ async fn three_replicas_share_one_store_without_duplicate_leases() {
 
     handle2.abort();
     handle3.abort();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn cross_replica_run_session_lease_wakes_via_listen_notify() {
+    let _guard = TEST_LOCK.lock().await;
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL");
+    let store = PgStore::connect(&database_url).await.expect("connect");
+    store.reset().await.expect("reset");
+
+    let (url1, handle1) = start_replica(&database_url).await;
+    let (url2, handle2) = start_replica(&database_url).await;
+    let client1 = client(&url1);
+    let http = reqwest::Client::new();
+    let lease_url = format!("{url2}/v1/worker/run-sessions/lease");
+
+    // Allow Replica 2's PgListener to attach before parking the lease request.
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    let lease_task = tokio::spawn(async move {
+        let resp = http
+            .post(&lease_url)
+            .bearer_auth("test-token")
+            .header("x-tenant-id", "test-tenant")
+            .json(&json!({
+                "worker_id": "mr-notify-worker",
+                "lease_ms": 5000,
+                "wait_ms": 5000
+            }))
+            .send()
+            .await
+            .expect("lease request");
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        resp.json::<Option<kasitek_execution_contracts::Lease>>()
+            .await
+            .expect("lease json")
+            .expect("lease from replica 2")
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let submit_at = std::time::Instant::now();
+    let id = format!(
+        "mr-notify-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    client1
+        .submit(&submit(&id))
+        .await
+        .expect("submit on replica 1");
+
+    let lease = lease_task.await.expect("join replica 2 lease");
+    let wake_latency = submit_at.elapsed();
+    assert_eq!(lease.execution_id, ExecutionId::from(id));
+    assert!(
+        wake_latency < std::time::Duration::from_millis(250),
+        "expected cross-replica LISTEN/NOTIFY wakeup in <250ms, got {wake_latency:?}"
+    );
+
+    handle1.abort();
+    handle2.abort();
 }

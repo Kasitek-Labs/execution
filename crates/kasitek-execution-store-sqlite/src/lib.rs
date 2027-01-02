@@ -6,11 +6,12 @@
 //! committed state and events cannot diverge.
 
 use kasitek_execution_contracts::{
-    EngineError, Execution, ExecutionEvent, ExecutionId, Lease, Timestamp, WorkerId,
-    WorkloadContract,
+    EngineError, Execution, ExecutionEvent, ExecutionId, JsonValue, Lease, StepKey, Timestamp,
+    Wait, WorkerId, WorkloadContract,
 };
 use kasitek_execution_core::Store;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::Duration;
 
@@ -130,7 +131,7 @@ impl Store for SqliteStore {
                 execution.id
             )));
         }
-        save_execution(&tx, &execution, &events)?;
+        save_execution(&tx, &execution, &events, &SaveBaseline::for_insert())?;
         tx.commit().map_err(store_error)?;
         Ok(())
     }
@@ -151,10 +152,11 @@ impl Store for SqliteStore {
     {
         let mut connection = self.connection.lock().map_err(lock_error)?;
         let tx = connection.transaction().map_err(store_error)?;
-        let mut execution =
-            load_execution(&tx, id)?.ok_or_else(|| EngineError::NotFound(id.to_string()))?;
+        let (mut execution, event_seq) = load_execution_with_seq(&tx, id)?
+            .ok_or_else(|| EngineError::NotFound(id.to_string()))?;
+        let baseline = SaveBaseline::from_execution(&execution, event_seq);
         let (result, events) = update(&mut execution)?;
-        save_execution(&tx, &execution, &events)?;
+        save_execution(&tx, &execution, &events, &baseline)?;
         tx.commit().map_err(store_error)?;
         Ok((result, events))
     }
@@ -170,6 +172,14 @@ impl Store for SqliteStore {
             .optional()
             .map_err(store_error)
             .map(|value| value.map(ExecutionId::from))
+    }
+
+    async fn ping(&self) -> Result<(), EngineError> {
+        let connection = self.connection.lock().map_err(lock_error)?;
+        let _: i64 = connection
+            .query_row("SELECT 1", [], |row| row.get(0))
+            .map_err(store_error)?;
+        Ok(())
     }
 
     async fn list(&self) -> Result<Vec<Execution>, EngineError> {
@@ -188,6 +198,79 @@ impl Store for SqliteStore {
         Ok(executions)
     }
 
+    async fn list_due_ids(
+        &self,
+        now: Timestamp,
+        limit: usize,
+    ) -> Result<Vec<ExecutionId>, EngineError> {
+        let connection = self.connection.lock().map_err(lock_error)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT id FROM executions
+                 WHERE paused = 0 AND next_wake_at IS NOT NULL AND next_wake_at <= ?1
+                 ORDER BY next_wake_at ASC, id ASC
+                 LIMIT ?2",
+            )
+            .map_err(store_error)?;
+        let rows = statement
+            .query_map(
+                params![timestamp_i64(now), i64::try_from(limit).unwrap_or(i64::MAX)],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(store_error)?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(ExecutionId::from(row.map_err(store_error)?));
+        }
+        Ok(ids)
+    }
+
+    async fn list_by_parent(&self, parent_id: &ExecutionId) -> Result<Vec<Execution>, EngineError> {
+        let connection = self.connection.lock().map_err(lock_error)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT state_json FROM executions
+                 WHERE parent_id = ?1
+                 ORDER BY created_at ASC, id ASC",
+            )
+            .map_err(store_error)?;
+        let rows = statement
+            .query_map(params![parent_id.as_str()], |row| row.get::<_, String>(0))
+            .map_err(store_error)?;
+        let mut executions = Vec::new();
+        for row in rows {
+            let json = row.map_err(store_error)?;
+            executions.push(parse_execution(&json)?);
+        }
+        Ok(executions)
+    }
+
+    async fn list_active_by_workload(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Vec<Execution>, EngineError> {
+        let connection = self.connection.lock().map_err(lock_error)?;
+        let mut statement = connection
+            .prepare(
+                "SELECT state_json FROM executions
+                 WHERE status NOT IN ('completed', 'failed', 'cancelled')
+                   AND workload_name = ?1
+                   AND workload_version = ?2
+                 ORDER BY created_at ASC, id ASC",
+            )
+            .map_err(store_error)?;
+        let rows = statement
+            .query_map(params![workload, version], |row| row.get::<_, String>(0))
+            .map_err(store_error)?;
+        let mut executions = Vec::new();
+        for row in rows {
+            let json = row.map_err(store_error)?;
+            executions.push(parse_execution(&json)?);
+        }
+        Ok(executions)
+    }
+
     async fn claim_next(
         &self,
         worker: &WorkerId,
@@ -196,29 +279,29 @@ impl Store for SqliteStore {
     ) -> Result<Option<(Lease, Vec<ExecutionEvent>)>, EngineError> {
         let mut connection = self.connection.lock().map_err(lock_error)?;
         let tx = connection.transaction().map_err(store_error)?;
-        let ids: Vec<String> = {
+        let candidates: Vec<(String, i64)> = {
             let mut statement = tx
                 .prepare(
-                    "SELECT id FROM executions
+                    "SELECT state_json, event_seq FROM executions
                      WHERE status = 'ready' AND paused = 0
                      ORDER BY created_at ASC, id ASC LIMIT 10",
                 )
                 .map_err(store_error)?;
             let rows = statement
-                .query_map([], |row| row.get::<_, String>(0))
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                })
                 .map_err(store_error)?;
-            let mut ids = Vec::new();
+            let mut items = Vec::new();
             for row in rows {
-                ids.push(row.map_err(store_error)?);
+                items.push(row.map_err(store_error)?);
             }
-            ids
+            items
         };
 
-        for id in ids {
-            let execution_id = ExecutionId::from(id);
-            let Some(mut execution) = load_execution(&tx, &execution_id)? else {
-                continue;
-            };
+        for (json, event_seq) in candidates {
+            let mut execution = parse_execution(&json)?;
+            let baseline = SaveBaseline::from_execution(&execution, event_seq);
             match execution.lease(worker.clone(), now, lease_ms) {
                 Ok(lease) => {
                     let event = ExecutionEvent::Leased {
@@ -229,7 +312,7 @@ impl Store for SqliteStore {
                         expires_at: lease.expires_at,
                         at: now,
                     };
-                    save_execution(&tx, &execution, std::slice::from_ref(&event))?;
+                    save_execution(&tx, &execution, std::slice::from_ref(&event), &baseline)?;
                     tx.commit().map_err(store_error)?;
                     return Ok(Some((lease, vec![event])));
                 }
@@ -310,6 +393,9 @@ fn migrate(connection: &Connection) -> Result<(), EngineError> {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 paused INTEGER NOT NULL,
+                next_wake_at INTEGER,
+                parent_id TEXT,
+                event_seq INTEGER NOT NULL DEFAULT 0,
                 state_json TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_executions_ready
@@ -363,20 +449,171 @@ fn migrate(connection: &Connection) -> Result<(), EngineError> {
             );
             ",
         )
-        .map_err(store_error)
+        .map_err(store_error)?;
+
+    let existing_columns: HashSet<String> = {
+        let mut statement = connection
+            .prepare("PRAGMA table_info(executions)")
+            .map_err(store_error)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(store_error)?;
+        let mut cols = HashSet::new();
+        for row in rows {
+            cols.insert(row.map_err(store_error)?);
+        }
+        cols
+    };
+
+    if !existing_columns.contains("next_wake_at") {
+        connection
+            .execute("ALTER TABLE executions ADD COLUMN next_wake_at INTEGER", [])
+            .map_err(store_error)?;
+    }
+    if !existing_columns.contains("parent_id") {
+        connection
+            .execute("ALTER TABLE executions ADD COLUMN parent_id TEXT", [])
+            .map_err(store_error)?;
+    }
+    if !existing_columns.contains("event_seq") {
+        connection
+            .execute(
+                "ALTER TABLE executions ADD COLUMN event_seq INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(store_error)?;
+    }
+
+    connection
+        .execute_batch(
+            "
+            CREATE INDEX IF NOT EXISTS idx_executions_due
+                ON executions(next_wake_at)
+                WHERE paused = 0 AND next_wake_at IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_executions_ready_partial
+                ON executions(created_at, id)
+                WHERE status = 'ready' AND paused = 0;
+            CREATE INDEX IF NOT EXISTS idx_executions_parent
+                ON executions(parent_id)
+                WHERE parent_id IS NOT NULL;
+            ",
+        )
+        .map_err(store_error)?;
+
+    connection
+        .execute(
+            "UPDATE executions
+             SET event_seq = COALESCE(
+                 (SELECT MAX(ev.sequence) FROM events ev WHERE ev.execution_id = executions.id),
+                 0
+             )
+             WHERE event_seq = 0
+               AND EXISTS (SELECT 1 FROM events ev WHERE ev.execution_id = executions.id)",
+            [],
+        )
+        .map_err(store_error)?;
+
+    let to_backfill: Vec<(String, String, Option<String>, Option<i64>)> = {
+        let mut statement = connection
+            .prepare(
+                "SELECT id, state_json, parent_id, next_wake_at FROM executions
+                 WHERE (status NOT IN ('completed', 'failed', 'cancelled')
+                        AND paused = 0 AND next_wake_at IS NULL)
+                    OR parent_id IS NULL",
+            )
+            .map_err(store_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            })
+            .map_err(store_error)?;
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(row.map_err(store_error)?);
+        }
+        items
+    };
+
+    for (id, state_json, existing_parent, existing_wake) in to_backfill {
+        let execution = parse_execution(&state_json)?;
+        let parent_id = existing_parent.or_else(|| {
+            execution
+                .parent_id
+                .as_ref()
+                .map(|parent| parent.as_str().to_owned())
+        });
+        let next_wake_at = existing_wake.or_else(|| execution.next_wake_at().map(timestamp_i64));
+        if parent_id.is_some() || next_wake_at.is_some() {
+            connection
+                .execute(
+                    "UPDATE executions SET parent_id = ?2, next_wake_at = ?3 WHERE id = ?1",
+                    params![id, parent_id, next_wake_at],
+                )
+                .map_err(store_error)?;
+        }
+    }
+
+    Ok(())
+}
+
+struct SaveBaseline {
+    is_insert: bool,
+    event_seq: i64,
+    existing_step_keys: HashSet<StepKey>,
+    existing_attempts_len: usize,
+    prev_wait: Option<Wait>,
+    prev_signals: BTreeMap<String, VecDeque<JsonValue>>,
+    prev_idempotency_key: Option<String>,
+}
+
+impl SaveBaseline {
+    fn for_insert() -> Self {
+        Self {
+            is_insert: true,
+            event_seq: 0,
+            existing_step_keys: HashSet::new(),
+            existing_attempts_len: 0,
+            prev_wait: None,
+            prev_signals: BTreeMap::new(),
+            prev_idempotency_key: None,
+        }
+    }
+
+    fn from_execution(execution: &Execution, event_seq: i64) -> Self {
+        Self {
+            is_insert: false,
+            event_seq,
+            existing_step_keys: execution.steps.keys().cloned().collect(),
+            existing_attempts_len: execution.attempts.len(),
+            prev_wait: execution.wait.clone(),
+            prev_signals: execution.pending_signals.clone(),
+            prev_idempotency_key: execution.idempotency_key.clone(),
+        }
+    }
 }
 
 fn save_execution(
     tx: &Transaction<'_>,
     execution: &Execution,
     events: &[ExecutionEvent],
+    baseline: &SaveBaseline,
 ) -> Result<(), EngineError> {
     let state_json = serde_json::to_string(execution).map_err(json_error)?;
+    let next_wake_at = execution.next_wake_at().map(timestamp_i64);
+    let parent_id = execution.parent_id.as_ref().map(ExecutionId::as_str);
+    let new_event_seq = baseline
+        .event_seq
+        .saturating_add(i64::try_from(events.len()).unwrap_or(i64::MAX));
     tx.execute(
         "INSERT INTO executions
             (id, status, workload_name, workload_version, idempotency_key,
-             created_at, updated_at, paused, state_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             created_at, updated_at, paused, next_wake_at, parent_id, event_seq, state_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
          ON CONFLICT(id) DO UPDATE SET
             status = excluded.status,
             workload_name = excluded.workload_name,
@@ -385,6 +622,9 @@ fn save_execution(
             created_at = excluded.created_at,
             updated_at = excluded.updated_at,
             paused = excluded.paused,
+            next_wake_at = excluded.next_wake_at,
+            parent_id = excluded.parent_id,
+            event_seq = excluded.event_seq,
             state_json = excluded.state_json",
         params![
             execution.id.as_str(),
@@ -395,20 +635,24 @@ fn save_execution(
             timestamp_i64(execution.created_at),
             timestamp_i64(execution.updated_at),
             if execution.paused { 1_i64 } else { 0_i64 },
+            next_wake_at,
+            parent_id,
+            new_event_seq,
             state_json,
         ],
     )
     .map_err(store_error)?;
 
+    // Committed steps are immutable; insert only newly added keys.
     for step in execution.steps.values() {
+        if baseline.existing_step_keys.contains(&step.key) {
+            continue;
+        }
         let record_json = serde_json::to_string(step).map_err(json_error)?;
         tx.execute(
             "INSERT INTO steps (execution_id, step_key, kind, committed_at, record_json)
              VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(execution_id, step_key) DO UPDATE SET
-                kind = excluded.kind,
-                committed_at = excluded.committed_at,
-                record_json = excluded.record_json",
+             ON CONFLICT(execution_id, step_key) DO NOTHING",
             params![
                 execution.id.as_str(),
                 step.key.as_str(),
@@ -420,14 +664,17 @@ fn save_execution(
         .map_err(store_error)?;
     }
 
-    for attempt in &execution.attempts {
+    // Attempt history is append-only; insert only newly appended records.
+    for attempt in execution
+        .attempts
+        .iter()
+        .skip(baseline.existing_attempts_len)
+    {
         let record_json = serde_json::to_string(attempt).map_err(json_error)?;
         tx.execute(
             "INSERT INTO attempts (execution_id, attempt_id, started_at, record_json)
              VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(execution_id, attempt_id) DO UPDATE SET
-                started_at = excluded.started_at,
-                record_json = excluded.record_json",
+             ON CONFLICT(execution_id, attempt_id) DO NOTHING",
             params![
                 execution.id.as_str(),
                 attempt.attempt_id.as_str(),
@@ -438,75 +685,83 @@ fn save_execution(
         .map_err(store_error)?;
     }
 
-    tx.execute(
-        "DELETE FROM waits WHERE execution_id = ?1",
-        params![execution.id.as_str()],
-    )
-    .map_err(store_error)?;
-    if let Some(wait) = &execution.wait {
-        let wait_json = serde_json::to_string(wait).map_err(json_error)?;
-        tx.execute(
-            "INSERT INTO waits (execution_id, wait_id, wait_json) VALUES (?1, ?2, ?3)",
-            params![execution.id.as_str(), wait.id.as_str(), wait_json],
-        )
-        .map_err(store_error)?;
-    }
-
-    tx.execute(
-        "DELETE FROM signals WHERE execution_id = ?1",
-        params![execution.id.as_str()],
-    )
-    .map_err(store_error)?;
-    let mut signal_sequence = 0_i64;
-    for (name, queue) in &execution.pending_signals {
-        for (offset, payload) in queue.iter().enumerate() {
-            let payload_json = serde_json::to_string(payload).map_err(json_error)?;
+    if (baseline.is_insert && execution.wait.is_some())
+        || (!baseline.is_insert && execution.wait != baseline.prev_wait)
+    {
+        if !baseline.is_insert {
             tx.execute(
-                "INSERT INTO signals (execution_id, sequence, name, payload_json)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    execution.id.as_str(),
-                    signal_sequence + i64::try_from(offset).unwrap_or(i64::MAX),
-                    name,
-                    payload_json
-                ],
+                "DELETE FROM waits WHERE execution_id = ?1",
+                params![execution.id.as_str()],
             )
             .map_err(store_error)?;
         }
-        signal_sequence += i64::try_from(queue.len()).unwrap_or(i64::MAX);
+        if let Some(wait) = &execution.wait {
+            let wait_json = serde_json::to_string(wait).map_err(json_error)?;
+            tx.execute(
+                "INSERT INTO waits (execution_id, wait_id, wait_json) VALUES (?1, ?2, ?3)",
+                params![execution.id.as_str(), wait.id.as_str(), wait_json],
+            )
+            .map_err(store_error)?;
+        }
     }
 
-    if let Some(key) = execution.idempotency_key.as_deref() {
-        let existing: Option<String> = tx
-            .query_row(
-                "SELECT execution_id FROM idempotency_keys WHERE key = ?1",
-                params![key],
-                |row| row.get(0),
+    if (baseline.is_insert && !execution.pending_signals.is_empty())
+        || (!baseline.is_insert && execution.pending_signals != baseline.prev_signals)
+    {
+        if !baseline.is_insert {
+            tx.execute(
+                "DELETE FROM signals WHERE execution_id = ?1",
+                params![execution.id.as_str()],
             )
-            .optional()
             .map_err(store_error)?;
-        match existing {
-            Some(existing) if existing != execution.id.as_str() => {
-                return Err(EngineError::IdempotencyConflict);
-            }
-            Some(_) => {}
-            None => {
+        }
+        let mut signal_sequence = 0_i64;
+        for (name, queue) in &execution.pending_signals {
+            for (offset, payload) in queue.iter().enumerate() {
+                let payload_json = serde_json::to_string(payload).map_err(json_error)?;
                 tx.execute(
-                    "INSERT INTO idempotency_keys (key, execution_id) VALUES (?1, ?2)",
-                    params![key, execution.id.as_str()],
+                    "INSERT INTO signals (execution_id, sequence, name, payload_json)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        execution.id.as_str(),
+                        signal_sequence + i64::try_from(offset).unwrap_or(i64::MAX),
+                        name,
+                        payload_json
+                    ],
                 )
                 .map_err(store_error)?;
             }
+            signal_sequence += i64::try_from(queue.len()).unwrap_or(i64::MAX);
         }
     }
 
-    let next_sequence: i64 = tx
-        .query_row(
-            "SELECT COALESCE(MAX(sequence), 0) + 1 FROM events WHERE execution_id = ?1",
-            params![execution.id.as_str()],
-            |row| row.get(0),
-        )
-        .map_err(store_error)?;
+    if execution.idempotency_key != baseline.prev_idempotency_key {
+        if let Some(key) = execution.idempotency_key.as_deref() {
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT execution_id FROM idempotency_keys WHERE key = ?1",
+                    params![key],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(store_error)?;
+            match existing {
+                Some(existing) if existing != execution.id.as_str() => {
+                    return Err(EngineError::IdempotencyConflict);
+                }
+                Some(_) => {}
+                None => {
+                    tx.execute(
+                        "INSERT INTO idempotency_keys (key, execution_id) VALUES (?1, ?2)",
+                        params![key, execution.id.as_str()],
+                    )
+                    .map_err(store_error)?;
+                }
+            }
+        }
+    }
+
+    let next_sequence = baseline.event_seq.saturating_add(1);
     for (offset, event) in events.iter().enumerate() {
         let event_json = serde_json::to_string(event).map_err(json_error)?;
         tx.execute(
@@ -546,6 +801,22 @@ fn load_execution(
         .optional()
         .map_err(store_error)?
         .map(|json| parse_execution(&json))
+        .transpose()
+}
+
+fn load_execution_with_seq(
+    connection: &Connection,
+    id: &ExecutionId,
+) -> Result<Option<(Execution, i64)>, EngineError> {
+    connection
+        .query_row(
+            "SELECT state_json, event_seq FROM executions WHERE id = ?1",
+            params![id.as_str()],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .optional()
+        .map_err(store_error)?
+        .map(|(json, seq)| Ok((parse_execution(&json)?, seq)))
         .transpose()
 }
 

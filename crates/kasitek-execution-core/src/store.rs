@@ -30,7 +30,19 @@ pub trait Store: Send {
         F: FnOnce(&mut Execution) -> Result<(T, Vec<ExecutionEvent>), EngineError> + Send,
         T: Send;
     async fn find_by_idempotency(&self, key: &str) -> Result<Option<ExecutionId>, EngineError>;
+    async fn ping(&self) -> Result<(), EngineError>;
     async fn list(&self) -> Result<Vec<Execution>, EngineError>;
+    async fn list_due_ids(
+        &self,
+        now: Timestamp,
+        limit: usize,
+    ) -> Result<Vec<ExecutionId>, EngineError>;
+    async fn list_by_parent(&self, parent_id: &ExecutionId) -> Result<Vec<Execution>, EngineError>;
+    async fn list_active_by_workload(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Vec<Execution>, EngineError>;
     async fn claim_next(
         &self,
         worker: &WorkerId,
@@ -134,8 +146,71 @@ impl Store for InMemoryStore {
         Ok(self.lock().idempotency.get(key).cloned())
     }
 
+    async fn ping(&self) -> Result<(), EngineError> {
+        Ok(())
+    }
+
     async fn list(&self) -> Result<Vec<Execution>, EngineError> {
         Ok(self.lock().executions.values().cloned().collect())
+    }
+
+    async fn list_due_ids(
+        &self,
+        now: Timestamp,
+        limit: usize,
+    ) -> Result<Vec<ExecutionId>, EngineError> {
+        let mut due: Vec<(Timestamp, ExecutionId)> = self
+            .lock()
+            .executions
+            .values()
+            .filter_map(|execution| {
+                let wake_at = execution.next_wake_at()?;
+                (wake_at <= now).then(|| (wake_at, execution.id.clone()))
+            })
+            .collect();
+        due.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+        due.truncate(limit);
+        Ok(due.into_iter().map(|(_, id)| id).collect())
+    }
+
+    async fn list_by_parent(&self, parent_id: &ExecutionId) -> Result<Vec<Execution>, EngineError> {
+        let mut children: Vec<Execution> = self
+            .lock()
+            .executions
+            .values()
+            .filter(|execution| execution.parent_id.as_ref() == Some(parent_id))
+            .cloned()
+            .collect();
+        children.sort_by(|left, right| {
+            left.created_at
+                .cmp(&right.created_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(children)
+    }
+
+    async fn list_active_by_workload(
+        &self,
+        workload: &str,
+        version: &str,
+    ) -> Result<Vec<Execution>, EngineError> {
+        let mut matches: Vec<Execution> = self
+            .lock()
+            .executions
+            .values()
+            .filter(|execution| {
+                !execution.is_terminal()
+                    && execution.workload.name == workload
+                    && execution.workload.version == version
+            })
+            .cloned()
+            .collect();
+        matches.sort_by(|left, right| {
+            left.created_at
+                .cmp(&right.created_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(matches)
     }
 
     async fn claim_next(
